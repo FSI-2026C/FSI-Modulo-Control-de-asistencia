@@ -213,8 +213,21 @@ class TurnoViewSet(viewsets.ModelViewSet):
     # ------------------------------------------------------------------
     def get_queryset(self):
         queryset = super().get_queryset()
+        empresa = getattr(getattr(self.request, "user", None), "empresa_id", None)
+        if empresa is None:
+            empresa = self.request.headers.get("X-Empresa-ID")
+        filtro_empresa = self.request.query_params.get("empresa_id")
+        if filtro_empresa not in (None, "") and not str(filtro_empresa).isdigit():
+            raise ValidationError({"empresa_id": ["Debe ser un número entero positivo."]})
+        if empresa in (None, ""):
+            filtro_empresa = self.request.query_params.get("empresa_id")
+            if filtro_empresa not in (None, "") and not str(filtro_empresa).isdigit():
+                raise ValidationError({"empresa_id": ["Debe ser un número entero positivo."]})
+            return queryset.none()
+        if not str(empresa).isdigit():
+            raise ValidationError({"empresa_id": ["La empresa de la sesión no es válida."]})
+        queryset = queryset.filter(empresa_id=int(empresa))
         if self.action != "list":
-            # Detalle, edición y baja operan sobre cualquier turno, activo o no.
             return queryset
 
         estado = (self.request.query_params.get("estado") or Estado.ACTIVO.value).strip()
@@ -229,26 +242,44 @@ class TurnoViewSet(viewsets.ModelViewSet):
         if estado != FILTRO_ESTADO_TODOS:
             queryset = queryset.filter(estado=estado)
 
-        empresa_id = self.request.query_params.get("empresa_id")
-        if empresa_id not in (None, ""):
-            if not empresa_id.isdigit():
-                raise ValidationError({"empresa_id": ["Debe ser un número entero positivo."]})
-            queryset = queryset.filter(empresa_id=int(empresa_id))
-
         return queryset.order_by("nombre")
 
     # ------------------------------------------------------------------
     # Escritura (el actor de auditoría viaja al serializer)
     # ------------------------------------------------------------------
     def perform_create(self, serializer):
-        serializer.save(actor=obtener_actor(self.request))
+        empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
+        solicitada = serializer.validated_data.get("empresa_id")
+        if not empresa:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("La sesión no tiene una empresa asignada.")
+        if int(empresa) != int(solicitada):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("No puedes crear turnos para otra empresa.")
+        turno = serializer.save(actor=obtener_actor(self.request))
+        from asistencia.services.auditoria import registrar_cambio
+        registrar_cambio(empresa_id=turno.empresa_id, entidad="turno", entidad_id=turno.id, accion="CREAR", actor=obtener_actor(self.request), detalle={"nombre": turno.nombre})
 
     def perform_update(self, serializer):
-        serializer.save(actor=obtener_actor(self.request))
+        empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
+        if not empresa:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("La sesión no tiene una empresa asignada.")
+        if int(empresa) != int(serializer.instance.empresa_id):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("No puedes modificar turnos de otra empresa.")
+        if "empresa_id" in serializer.validated_data and empresa and int(serializer.validated_data["empresa_id"]) != int(empresa):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("No puedes trasladar turnos a otra empresa.")
+        turno = serializer.save(actor=obtener_actor(self.request))
+        from asistencia.services.auditoria import registrar_cambio
+        registrar_cambio(empresa_id=turno.empresa_id, entidad="turno", entidad_id=turno.id, accion="EDITAR", actor=obtener_actor(self.request), detalle={"nombre": turno.nombre})
 
     def destroy(self, request, *args, **kwargs):
         turno = self.get_object()
         servicio_turnos.dar_de_baja_turno(turno, obtener_actor(request))
+        from asistencia.services.auditoria import registrar_cambio
+        registrar_cambio(empresa_id=turno.empresa_id, entidad="turno", entidad_id=turno.id, accion="BAJA", actor=obtener_actor(request), detalle={"nombre": turno.nombre})
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -456,3 +487,81 @@ class MarcacionViewSet(
             actor=obtener_actor(self.request),
             ip_origen=obtener_ip_origen(self.request),
         )
+
+# HU-04 · Catálogo provisional de trabajadores (sustituible por Personal).
+from asistencia.models import Dispositivo
+from asistencia.serializers import DispositivoSerializer, TrabajadorCatalogoSerializer
+from core.models import Trabajador, BitacoraCambio
+
+class TrabajadorViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    serializer_class = TrabajadorCatalogoSerializer
+    queryset = Trabajador.objects.select_related("establecimiento", "centro_costo", "jefe_directo").all()
+    pagination_class = None
+    def get_queryset(self):
+        qs = super().get_queryset()
+        empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
+        if not empresa:
+            return qs.none()
+        return qs.filter(empresa_id=empresa, activo=True).order_by("apellidos_nombres")
+
+class DispositivoViewSet(viewsets.ModelViewSet):
+    serializer_class = DispositivoSerializer
+    queryset = Dispositivo.objects.select_related("tipo_dispositivo").all()
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        es_rrhh = bool(getattr(request.user, "is_staff", False)) or request.headers.get("X-Perfil", "").upper() == "RRHH"
+        if not es_rrhh:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Solo RR. HH. puede administrar puntos de marcación.")
+    def get_queryset(self):
+        qs = super().get_queryset()
+        empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
+        if not empresa:
+            return qs.none()
+        return qs.filter(empresa_id=empresa)
+    def perform_create(self, serializer):
+        empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
+        if not empresa:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("La sesión no tiene una empresa asignada.")
+        if int(empresa) != int(serializer.validated_data.get("empresa_id")):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("No puedes crear dispositivos para otra empresa.")
+        obj = serializer.save(creado_por=obtener_actor(self.request))
+        from asistencia.services.auditoria import registrar_cambio
+        registrar_cambio(empresa_id=obj.empresa_id, entidad="dispositivo", entidad_id=obj.id, accion="CREAR", actor=obtener_actor(self.request), detalle={"codigo": obj.codigo})
+    def perform_update(self, serializer):
+        from django.utils import timezone
+        empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
+        if not empresa or int(empresa) != int(serializer.instance.empresa_id):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("No puedes modificar puntos de marcación de otra empresa.")
+        if "empresa_id" in serializer.validated_data and int(serializer.validated_data["empresa_id"]) != int(empresa):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("No puedes trasladar puntos de marcación a otra empresa.")
+        obj = serializer.save(actualizado_por=obtener_actor(self.request), actualizado_en=timezone.now())
+        from asistencia.services.auditoria import registrar_cambio
+        registrar_cambio(empresa_id=obj.empresa_id, entidad="dispositivo", entidad_id=obj.id, accion="EDITAR", actor=obtener_actor(self.request), detalle={"codigo": obj.codigo})
+    def destroy(self, request, *args, **kwargs):
+        from django.utils import timezone
+        obj = self.get_object(); obj.estado = Estado.INACTIVO
+        obj.actualizado_por = obtener_actor(request); obj.actualizado_en = timezone.now()
+        obj.save(update_fields=["estado", "actualizado_por", "actualizado_en"])
+        from asistencia.services.auditoria import registrar_cambio
+        registrar_cambio(empresa_id=obj.empresa_id, entidad="dispositivo", entidad_id=obj.id, accion="BAJA", actor=obtener_actor(request), detalle={"codigo": obj.codigo})
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+class BitacoraViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """La bitácora solo se expone en lectura; la escritura se realiza por servicio."""
+    from rest_framework import serializers as _serializers
+    class Serializer(_serializers.ModelSerializer):
+        class Meta:
+            model = BitacoraCambio
+            fields = "__all__"
+    serializer_class = Serializer
+    queryset = BitacoraCambio.objects.all()
+    pagination_class = None
+    def get_queryset(self):
+        qs = super().get_queryset(); empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
+        return qs.filter(empresa_id=empresa) if empresa else qs.none()
