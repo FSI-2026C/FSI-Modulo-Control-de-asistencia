@@ -7,7 +7,7 @@
 - CA-07: el perfil (ver `services.perfil`) decide a quién se puede consultar.
 """
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -18,6 +18,7 @@ from asistencia.models import Marcacion
 from core.models import Trabajador
 
 FORMATO_FECHA = "AAAA-MM-DD"
+FECHA_MAXIMA = date.max - timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -41,11 +42,18 @@ def _fecha(valor: str | None, campo: str, errores: dict) -> date | None:
     if valor in (None, ""):
         errores[campo] = [f"Este parámetro es obligatorio (formato {FORMATO_FECHA})."]
         return None
+    texto = valor.strip()
     try:
-        return date.fromisoformat(valor.strip())
+        fecha = date.fromisoformat(texto)
     except ValueError:
         errores[campo] = [f"Fecha inválida «{valor}». Use el formato {FORMATO_FECHA}."]
         return None
+    if fecha > FECHA_MAXIMA:
+        errores[campo] = [
+            f"Fecha inválida «{texto}»: la fecha máxima permitida es {FECHA_MAXIMA:%Y-%m-%d}."
+        ]
+        return None
+    return fecha
 
 
 def interpretar_filtros(params) -> FiltrosConsulta:
@@ -68,8 +76,24 @@ def interpretar_filtros(params) -> FiltrosConsulta:
 def rango_utc(desde: date, hasta: date) -> tuple[datetime, datetime]:
     """Instantes [inicio, fin) que cubren los días civiles en hora de Lima (CA-02)."""
     zona = ZoneInfo(settings.TIME_ZONE)
-    inicio = datetime.combine(desde, time.min, tzinfo=zona)
-    fin_exclusivo = datetime.combine(hasta + timedelta(days=1), time.min, tzinfo=zona)
+    try:
+        inicio = datetime.combine(desde, time.min, tzinfo=zona)
+        inicio.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValidationError(
+            {"desde": [f"Fecha inválida «{desde:%Y-%m-%d}»: fuera del rango representable."]}
+        ) from exc
+    try:
+        fin_exclusivo = datetime.combine(hasta + timedelta(days=1), time.min, tzinfo=zona)
+        fin_exclusivo.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValidationError(
+            {
+                "hasta": [
+                    f"Fecha inválida «{hasta:%Y-%m-%d}»: la fecha máxima permitida es {FECHA_MAXIMA:%Y-%m-%d}."
+                ]
+            }
+        ) from exc
     return inicio, fin_exclusivo
 
 

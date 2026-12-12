@@ -1,5 +1,5 @@
 """Pruebas de HU-03 · Consulta de marcaciones (issues #22 y #23): CA-01 a CA-07."""
-from datetime import datetime, timedelta, timezone as tz
+from datetime import date, datetime, timedelta, timezone as tz
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -127,6 +127,42 @@ def test_ca03_varios_errores_llegan_juntos(api, trabajador):
     respuesta = api.get(URL, {"trabajador_id": trabajador.pk, "desde": "x"}, **RRHH)
     assert respuesta.status_code == 400
     assert {"desde", "hasta"} <= set(respuesta.data)
+
+
+def test_ca03_hasta_9999_12_31_responde_400_y_no_500(api, trabajador):
+    api.raise_request_exception = True
+    respuesta = _consultar(api, trabajador.pk, desde="2026-11-01", hasta="9999-12-31", **RRHH)
+    assert respuesta.status_code == 400
+    assert "hasta" in respuesta.data
+    assert "9999-12-30" in respuesta.data["hasta"][0]
+
+
+def test_ca03_desde_y_hasta_9999_12_31_reporta_ambos_campos(api, trabajador):
+    api.raise_request_exception = True
+    respuesta = _consultar(api, trabajador.pk, desde="9999-12-31", hasta="9999-12-31", **RRHH)
+    assert respuesta.status_code == 400
+    assert {"desde", "hasta"} <= set(respuesta.data)
+
+
+def test_ca03_ultimo_dia_representable_9999_12_30_responde_200(api, trabajador):
+    respuesta = _consultar(api, trabajador.pk, desde="2026-11-01", hasta="9999-12-30", **RRHH)
+    assert respuesta.status_code == 200
+    assert respuesta.data["count"] == 0
+
+
+def test_ca03_rango_utc_fuera_de_rango_lanza_validation_error():
+    from rest_framework.exceptions import ValidationError
+
+    from asistencia.services.consulta import rango_utc
+
+    with pytest.raises(ValidationError) as exc_hasta:
+        rango_utc(date(2026, 11, 1), date.max)
+    assert "hasta" in exc_hasta.value.detail
+
+    with override_settings(TIME_ZONE="Asia/Tokyo"):
+        with pytest.raises(ValidationError) as exc_desde:
+            rango_utc(date.min, date(2026, 11, 1))
+        assert "desde" in exc_desde.value.detail
 
 
 # ----------------------------------------------------------------------
