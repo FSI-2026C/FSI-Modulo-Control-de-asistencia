@@ -27,12 +27,6 @@ def test_ca03_ultimo_dia_representable_sigue_respondiendo_200(api, trabajador):
     assert _consultar(api, trabajador, "2026-11-01", "9999-12-30").status_code == 200
 
 
-@pytest.mark.xfail(
-    raises=OverflowError,
-    strict=True,
-    reason="BUG-03-1: hasta=9999-12-31 provoca OverflowError (500) en services/consulta.py:rango_utc; "
-    "debería responder 400. Quitar el xfail cuando se corrija.",
-)
 def test_ca03_hasta_9999_12_31_responde_400_y_no_500(api, trabajador):
     api.raise_request_exception = True
     respuesta = _consultar(api, trabajador, "2026-11-01", "9999-12-31")
