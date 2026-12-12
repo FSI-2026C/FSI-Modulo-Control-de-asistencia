@@ -18,6 +18,10 @@ export interface Marcacion {
 export interface NuevaMarcacion {
   tipo: TipoMarcacion
   observacion?: string
+  metodo?: 'WEB' | 'MOV' | 'QRC'
+  codigoDispositivo?: string
+  latitud?: number
+  longitud?: number
 }
 
 export interface ConsultaMarcaciones {
@@ -53,6 +57,8 @@ export interface MarcacionCrearDto {
   tipo_marcacion: TipoMarcacion
   dispositivo: string
   observacion?: string
+  latitud?: number
+  longitud?: number
 }
 
 /** Forma paginada habitual de Django REST Framework. */

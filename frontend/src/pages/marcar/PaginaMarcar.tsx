@@ -23,6 +23,9 @@ function ContenidoMarcar({ perfil }: { perfil: PerfilSesion }) {
   const { avisar } = useAvisos()
   const [pendiente, setPendiente] = useState<TipoMarcacion | null>(null)
   const [observacion, setObservacion] = useState('')
+  const [metodo, setMetodo] = useState<'MOV' | 'QRC'>('MOV')
+  const [coordenadas, setCoordenadas] = useState<{latitud:number; longitud:number} | null>(null)
+  const [errorUbicacion, setErrorUbicacion] = useState<string | null>(null)
   const [errorObservacion, setErrorObservacion] = useState<string | undefined>()
   const [enviando, setEnviando] = useState(false)
   const [errorEnvio, setErrorEnvio] = useState<ErrorUi | null>(null)
@@ -57,8 +60,20 @@ function ContenidoMarcar({ perfil }: { perfil: PerfilSesion }) {
     setEnviando(true)
     setErrorEnvio(null)
     try {
+      let ubicacion = coordenadas
+      if (metodo === 'MOV' && !ubicacion && (typeof navigator === 'undefined' || !navigator.geolocation)) {
+        throw new Error('Este navegador no permite obtener la ubicación necesaria para la marcación móvil.')
+      }
+      if (metodo === 'MOV' && !ubicacion && navigator.geolocation) {
+        ubicacion = await new Promise<{latitud:number; longitud:number}>((resolve, reject) => navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ latitud: pos.coords.latitude, longitud: pos.coords.longitude }),
+          () => reject(new Error('No se pudo obtener la ubicación. Habilita el permiso de ubicación e inténtalo otra vez.')),
+          { enableHighAccuracy: true, timeout: 10000 },
+        ))
+        setCoordenadas(ubicacion)
+      }
       const marcacion = await servicios.marcaciones.registrar(perfil.trabajadorId, {
-        tipo: pendiente,
+        tipo: pendiente, metodo, latitud: metodo === 'MOV' ? ubicacion?.latitud : undefined, longitud: metodo === 'MOV' ? ubicacion?.longitud : undefined,
         observacion: observacion.trim() || undefined,
       })
       setHistorial((anteriores) => [marcacion, ...anteriores].slice(0, 6))
@@ -71,6 +86,7 @@ function ContenidoMarcar({ perfil }: { perfil: PerfilSesion }) {
         detalle: hora ? `${hora.hora}, hora de Lima.` : undefined,
       })
     } catch (error) {
+      if (error instanceof Error && error.message.includes('ubicación')) setErrorUbicacion(error.message)
       const descrito = describirError(error, 'registrar la marcación', { etiquetasCampo: ETIQUETAS_API })
       setErrorEnvio(descrito)
       if (descrito.porCampo.observacion) setErrorObservacion(descrito.porCampo.observacion.join(' '))
@@ -89,6 +105,15 @@ function ContenidoMarcar({ perfil }: { perfil: PerfilSesion }) {
         Estás registrando como <strong className="font-semibold text-tinta">{perfil.nombre}</strong>.
       </p>
 
+      <section className="mb-6 rounded-xl border border-linea bg-superficie p-4 space-y-3">
+        <h2 className="font-semibold text-tinta">Método de marcación</h2>
+        <div className="flex flex-wrap gap-3">
+          <button type="button" onClick={() => { setMetodo('MOV'); setErrorUbicacion(null) }} className={`rounded-lg border px-4 py-2 text-sm ${metodo === 'MOV' ? 'border-primario bg-primario/10 text-tinta' : 'border-linea'}`}>Móvil con ubicación</button>
+          <button type="button" onClick={() => { setMetodo('QRC'); setErrorUbicacion(null) }} className={`rounded-lg border px-4 py-2 text-sm ${metodo === 'QRC' ? 'border-primario bg-primario/10 text-tinta' : 'border-linea'}`}>Código QR (simulado)</button>
+        </div>
+        <p className="text-xs text-tinta-suave">{metodo === 'MOV' ? 'Se solicitará permiso de ubicación al confirmar.' : 'La lectura QR se simula usando el punto QR-01 de la sede.'}</p>
+        {errorUbicacion && <p role="alert" className="text-sm text-rojo-700">{errorUbicacion}</p>}
+      </section>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start xl:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="space-y-8">
           <section aria-labelledby="titulo-jornada" className="space-y-3">

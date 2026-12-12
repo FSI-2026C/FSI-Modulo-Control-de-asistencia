@@ -10,7 +10,7 @@ from collections import Counter
 
 from rest_framework import serializers
 
-from asistencia.models import Marcacion, SiNo, Turno, TurnoDia
+from asistencia.models import Dispositivo, Marcacion, SiNo, TipoDispositivo, Turno, TurnoDia
 from asistencia.services import marcaciones as servicio_marcaciones
 from asistencia.services import turnos as servicio_turnos
 from asistencia.validators import validar_texto_libre
@@ -383,3 +383,25 @@ class MarcacionSerializer(serializers.ModelSerializer):
         datos["tipo_marcacion"] = marcacion.tipo_marcacion_id
         datos["dispositivo"] = marcacion.dispositivo.codigo
         return datos
+
+# HU-04/HU-05: contratos de catálogos externos y puntos de marcación.
+from core.models import BitacoraCambio
+
+class TrabajadorCatalogoSerializer(serializers.ModelSerializer):
+    nombre_completo = serializers.CharField(source="apellidos_nombres", read_only=True)
+    establecimiento_id = serializers.IntegerField(read_only=True)
+    centro_costo_id = serializers.IntegerField(read_only=True)
+    jefe_directo_id = serializers.IntegerField(read_only=True)
+    class Meta:
+        model = Trabajador
+        fields = ["id", "empresa_id", "codigo", "nombre_completo", "fecha_ingreso", "fecha_cese", "activo", "establecimiento_id", "centro_costo_id", "jefe_directo_id", "rol"]
+
+class DispositivoSerializer(serializers.ModelSerializer):
+    tipo_dispositivo = serializers.SlugRelatedField(
+        slug_field="codigo", queryset=TipoDispositivo.objects.filter(estado="A")
+    )
+    class Meta:
+        model = Dispositivo
+        fields = ["id", "empresa_id", "establecimiento_id", "tipo_dispositivo", "codigo", "nombre", "estado", "creado_en", "creado_por", "actualizado_en", "actualizado_por"]
+        read_only_fields = ["id", "creado_en", "creado_por", "actualizado_en", "actualizado_por"]
+

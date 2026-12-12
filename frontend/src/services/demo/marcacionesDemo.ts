@@ -51,7 +51,7 @@ export const marcacionesDemo: MarcacionesServicio = {
       fechaHoraUtc: ahora.toISOString(),
       trabajadorId,
       trabajadorNombre: nombreTrabajadorDemo(trabajadorId),
-      dispositivo: 'WEB-01',
+      dispositivo: datos.metodo === 'MOV' ? 'MOV-01' : datos.metodo === 'QRC' ? 'QR-01' : 'WEB-01',
       esManual: false,
       observacion: observacion || null,
     }

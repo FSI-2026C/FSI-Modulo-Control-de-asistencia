@@ -29,6 +29,11 @@ VALUES
     (2, 1, 'T0002', '1', '87654321', 'ROJAS PAZ, LUIS',    DATE '2025-03-01', NULL, 1, NULL, TRUE)
 ON CONFLICT (id) DO NOTHING;
 
+-- Catálogo provisional desacoplado: centro de costo, rol y jefe directo SIMULADOS.
+INSERT INTO core_centrocosto (codigo, descripcion, activo) VALUES ('CC-001', 'Administración (SIMULADO)', TRUE) ON CONFLICT (codigo) DO NOTHING;
+UPDATE core_trabajador SET centro_costo_id=(SELECT id FROM core_centrocosto WHERE codigo='CC-001'), rol=CASE WHEN codigo='T0001' THEN 'JEFE' ELSE 'TRABAJADOR' END WHERE empresa_id=1;
+UPDATE core_trabajador SET jefe_directo_id=(SELECT id FROM core_trabajador WHERE empresa_id=1 AND codigo='T0001') WHERE empresa_id=1 AND codigo='T0002';
+
 -- Dispositivos de la empresa 1 (código único por empresa; es lo que envía el cliente).
 INSERT INTO asistencia.dispositivo
     (empresa_id, establecimiento_id, tipo_dispositivo, codigo, nombre, estado, creado_en, creado_por)

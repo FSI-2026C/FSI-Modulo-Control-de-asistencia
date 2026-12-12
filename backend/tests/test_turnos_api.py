@@ -15,7 +15,9 @@ URL = "/api/asistencia/turnos/"
 
 @pytest.fixture
 def api():
-    return APIClient()
+    cliente = APIClient()
+    cliente.credentials(HTTP_X_EMPRESA_ID="1")
+    return cliente
 
 
 def _payload(**extra):
@@ -238,9 +240,12 @@ def test_ca08_filtro_estado_invalido_responde_400(api):
 
 def test_ca08_filtro_por_empresa(api):
     _crear(api, empresa_id=1, nombre="Mañana")
-    _crear(api, empresa_id=2, nombre="Mañana")
-    assert len(api.get(URL).data) == 2
-    assert len(api.get(URL, {"empresa_id": 2}).data) == 1
+    otra_empresa = APIClient()
+    otra_empresa.credentials(HTTP_X_EMPRESA_ID="2")
+    _crear(otra_empresa, empresa_id=2, nombre="Mañana")
+    assert len(api.get(URL).data) == 1
+    filtrado = api.get(URL, {"empresa_id": 2})
+    assert len(filtrado.data) == 1 and filtrado.data[0]["empresa_id"] == 1
     assert api.get(URL, {"empresa_id": "abc"}).status_code == 400
 
 

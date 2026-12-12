@@ -6,6 +6,7 @@ import pytest
 from django.db import DatabaseError, IntegrityError, transaction
 from django.test import override_settings
 from django.utils import timezone
+from django.db import connection
 
 from asistencia.models import Marcacion, TipoMarcacion
 from asistencia.services import marcaciones as servicio
@@ -398,3 +399,10 @@ def test_endpoint_de_marcaciones_visible_en_openapi_sin_put_patch_delete(api):
     ejemplos = post["requestBody"]["content"]["application/json"]["examples"]
     assert any(e["value"].get("dispositivo") == "WEB-01" for e in ejemplos.values())
     assert "fecha_hora" not in next(iter(ejemplos.values()))["value"]
+
+def test_ca09_la_bd_rechaza_truncate_sobre_marcacion(transactional_db, trabajador, dispositivo_web):
+    marcacion = _crear_en_bd(trabajador, dispositivo_web)
+    with pytest.raises(DatabaseError, match="inmutable"), transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("TRUNCATE asistencia.marcacion")
+    assert Marcacion.objects.filter(pk=marcacion.pk).exists()

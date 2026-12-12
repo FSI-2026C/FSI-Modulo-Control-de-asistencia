@@ -24,7 +24,7 @@ export const entorno = {
   /** Código del dispositivo "web" en el catálogo del backend (pendiente de definir por backend). */
   codigoDispositivoWeb: (env.VITE_CODIGO_DISPOSITIVO_WEB ?? '').trim(),
   /** Ruta del listado de trabajadores; vacía mientras el backend no la publique. */
-  rutaTrabajadores: (env.VITE_API_RUTA_TRABAJADORES ?? '').trim(),
+  rutaTrabajadores: (env.VITE_API_RUTA_TRABAJADORES ?? '/trabajadores/').trim(),
   /** Empresa temporal del entorno de pruebas hasta que la sesión real incluya este dato. */
   empresaPruebaId: leerEntero(env.VITE_PRUEBA_EMPRESA_ID),
   /** Perfil temporal para probar en modo api mientras no exista autenticación. */
