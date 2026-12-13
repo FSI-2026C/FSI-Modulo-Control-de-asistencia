@@ -581,3 +581,139 @@ class AsignacionTurno(AuditoriaModel):
     @property
     def activo(self) -> bool:
         return self.estado == Estado.ACTIVO
+
+
+# ----------------------------------------------------------------------
+# HU-05 · Consolidación: PeriodoAsistencia y AsistenciaDiaria
+# ----------------------------------------------------------------------
+class EstadoPeriodo(models.TextChoices):
+    """Estado del periodo mensual de asistencia (E5T_PERIODO_ASISTENCIA)."""
+
+    ABIERTO = "ABI", "Abierto"
+    CERRADO = "CER", "Cerrado"
+
+
+class PeriodoAsistencia(AuditoriaModel):
+    """E5T_PERIODO_ASISTENCIA · Periodo mensual por empresa (tabla asistencia.periodo_asistencia).
+
+    `periodo` tiene formato `AAAAMM`. Un periodo cerrado (`CER`) bloquea recálculos,
+    marcaciones manuales, permisos, horas extra y cambios en feriados de ese mes.
+    """
+
+    id = models.BigAutoField(primary_key=True, db_column="periodo_id")
+    periodo = models.CharField(max_length=6)
+    empresa_id = models.BigIntegerField()
+    fecha_inicio = models.DateField()
+    fecha_fin = models.DateField()
+    estado = models.CharField(
+        max_length=3, choices=EstadoPeriodo.choices, default=EstadoPeriodo.ABIERTO
+    )
+    cerrado_en = models.DateTimeField(null=True, blank=True)
+    cerrado_por = models.CharField(max_length=128, null=True, blank=True)
+    reaperturas = models.PositiveSmallIntegerField(default=0)
+    motivo_reapertura = models.CharField(max_length=300, null=True, blank=True)
+
+    class Meta:
+        db_table = 'asistencia"."periodo_asistencia'
+        ordering = ["-periodo", "empresa_id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["empresa_id", "periodo"],
+                name="uq_periodo_asistencia_emp_per",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["ABI", "CER"]),
+                name="ck_periodo_asistencia_estado",
+            ),
+            models.CheckConstraint(
+                condition=Q(fecha_fin__gte=F("fecha_inicio")),
+                name="ck_periodo_asistencia_fechas",
+            ),
+            models.CheckConstraint(
+                condition=Q(reaperturas__gte=0) & Q(reaperturas__lte=99),
+                name="ck_periodo_asistencia_reaperturas",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Empresa {self.empresa_id} · {self.periodo} ({self.estado})"
+
+    @property
+    def abierto(self) -> bool:
+        return self.estado == EstadoPeriodo.ABIERTO
+
+
+class AsistenciaDiaria(AuditoriaModel):
+    """E5T_ASISTENCIA_DIARIA · Consolidado diario por trabajador (tabla asistencia.asistencia_diaria).
+
+    Se genera mediante el servicio de consolidación a partir de marcaciones,
+    turno vigente, feriados, solicitudes aprobadas y horas extra aprobadas.
+    """
+
+    id = models.BigAutoField(primary_key=True, db_column="asistencia_diaria_id")
+    trabajador_id = models.BigIntegerField()
+    fecha = models.DateField()
+    empresa_id = models.BigIntegerField()
+    turno = models.ForeignKey(
+        Turno,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="asistencias_diarias",
+        db_column="turno_id",
+    )
+    primera_entrada = models.DateTimeField(null=True, blank=True)
+    ultima_salida = models.DateTimeField(null=True, blank=True)
+    minutos_trabajados = models.PositiveSmallIntegerField(default=0)
+    minutos_tardanza = models.PositiveSmallIntegerField(default=0)
+    minutos_extra = models.PositiveSmallIntegerField(default=0)
+    estado = models.ForeignKey(
+        EstadoAsistencia,
+        on_delete=models.PROTECT,
+        related_name="asistencias_diarias",
+        db_column="estado_codigo",
+    )
+    periodo = models.CharField(max_length=6)
+    solicitud_id = models.BigIntegerField(null=True, blank=True)
+    recalculado_en = models.DateTimeField()
+
+    class Meta:
+        db_table = 'asistencia"."asistencia_diaria'
+        ordering = ["fecha", "trabajador_id"]
+        indexes = [
+            models.Index(
+                fields=["empresa_id", "periodo"],
+                name="ix_asd_empresa_periodo",
+            ),
+            models.Index(
+                fields=["empresa_id", "fecha"],
+                name="ix_asd_empresa_fecha",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["trabajador_id", "fecha"],
+                name="uq_asistencia_diaria_trab_fecha",
+            ),
+            models.CheckConstraint(
+                condition=Q(minutos_trabajados__gte=0) & Q(minutos_trabajados__lte=1440),
+                name="ck_asd_min_trabajados",
+            ),
+            models.CheckConstraint(
+                condition=Q(minutos_tardanza__gte=0) & Q(minutos_tardanza__lte=1440),
+                name="ck_asd_min_tardanza",
+            ),
+            models.CheckConstraint(
+                condition=Q(minutos_extra__gte=0) & Q(minutos_extra__lte=1440),
+                name="ck_asd_min_extra",
+            ),
+            models.CheckConstraint(
+                condition=Q(primera_entrada__isnull=True)
+                | Q(ultima_salida__isnull=True)
+                | Q(ultima_salida__gte=F("primera_entrada")),
+                name="ck_asd_salida_gte_entrada",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Trabajador {self.trabajador_id} · {self.fecha:%Y-%m-%d} ({self.estado_id})"

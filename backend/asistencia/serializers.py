@@ -14,15 +14,18 @@ from asistencia.models import BitacoraCambio, Dispositivo, Estado, Marcacion, Si
 from asistencia.services import dispositivos as servicio_dispositivos
 from asistencia.models import (
     AsignacionTurno,
+    AsistenciaDiaria,
     Dispositivo,
     Estado,
     Feriado,
     Marcacion,
+    PeriodoAsistencia,
     SiNo,
     TipoDispositivo,
     Turno,
     TurnoDia,
 )
+from asistencia.services import consolidacion as servicio_consolidacion
 from asistencia.services import horarios as servicio_horarios
 from asistencia.services import marcaciones as servicio_marcaciones
 from asistencia.services import personal as servicio_personal
@@ -864,4 +867,172 @@ class FeriadoSerializer(serializers.ModelSerializer):
 
     def get_es_general(self, obj: Feriado) -> bool:
         return obj.establecimiento_id is None
+
+
+# ======================================================================
+# HU-05 · Periodos y Asistencia Diaria
+# ======================================================================
+class PeriodoAsistenciaSerializer(serializers.ModelSerializer):
+    """Contrato de `/api/asistencia/periodos/`."""
+
+    empresa_id = serializers.IntegerField(required=False, min_value=1)
+
+    class Meta:
+        model = PeriodoAsistencia
+        fields = [
+            "id",
+            "empresa_id",
+            "periodo",
+            "fecha_inicio",
+            "fecha_fin",
+            "estado",
+            "cerrado_en",
+            "cerrado_por",
+            "reaperturas",
+            "motivo_reapertura",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        read_only_fields = [
+            "id",
+            "fecha_inicio",
+            "fecha_fin",
+            "estado",
+            "cerrado_en",
+            "cerrado_por",
+            "reaperturas",
+            "motivo_reapertura",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        validators = []
+
+    def validate_periodo(self, valor: str) -> str:
+        valor = (valor or "").strip()
+        servicio_consolidacion.rango_mes_de_periodo(valor)
+        return valor
+
+    def validate(self, datos: dict) -> dict:
+        empresa_sesion = self.context.get("empresa_id")
+        empresa_id = datos.get("empresa_id") or empresa_sesion
+        if empresa_id is None:
+            raise serializers.ValidationError({"empresa_id": ["Indique la empresa del periodo."]})
+        if empresa_sesion is not None and empresa_id != empresa_sesion:
+            raise serializers.ValidationError(
+                {"empresa_id": ["No puede abrir periodos para otra empresa."]}
+            )
+        if PeriodoAsistencia.objects.filter(
+            empresa_id=empresa_id, periodo=datos["periodo"]
+        ).exists():
+            raise serializers.ValidationError(
+                {"periodo": [f"El periodo {datos['periodo']} ya existe en la empresa {empresa_id}."]}
+            )
+        datos["empresa_id"] = empresa_id
+        return datos
+
+    def create(self, validated_data: dict) -> PeriodoAsistencia:
+        actor = validated_data.pop("actor", "sistema")
+        inicio, fin = servicio_consolidacion.rango_mes_de_periodo(validated_data["periodo"])
+        return PeriodoAsistencia.objects.create(
+            empresa_id=validated_data["empresa_id"],
+            periodo=validated_data["periodo"],
+            fecha_inicio=inicio,
+            fecha_fin=fin,
+            creado_por=actor,
+        )
+
+
+class AsistenciaDiariaSerializer(serializers.ModelSerializer):
+    """Contrato de lectura de `/api/asistencia/asistencia-diaria/` (CA-01 a CA-09 de HU-05)."""
+
+    trabajador = serializers.IntegerField(source="trabajador_id", read_only=True)
+    trabajador_nombre = serializers.SerializerMethodField(read_only=True)
+    turno = serializers.IntegerField(source="turno_id", read_only=True, allow_null=True)
+    turno_nombre = serializers.SerializerMethodField(read_only=True)
+    estado = serializers.CharField(source="estado_id", read_only=True)
+    estado_descripcion = serializers.CharField(source="estado.descripcion", read_only=True)
+    horas_trabajadas = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = AsistenciaDiaria
+        fields = [
+            "id",
+            "empresa_id",
+            "trabajador",
+            "trabajador_nombre",
+            "fecha",
+            "periodo",
+            "turno",
+            "turno_nombre",
+            "primera_entrada",
+            "ultima_salida",
+            "minutos_trabajados",
+            "horas_trabajadas",
+            "minutos_tardanza",
+            "minutos_extra",
+            "estado",
+            "estado_descripcion",
+            "solicitud_id",
+            "recalculado_en",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        read_only_fields = fields
+
+    def get_trabajador_nombre(self, obj: AsistenciaDiaria) -> str | None:
+        nombres = self.context.get("nombres_trabajadores")
+        if nombres is not None:
+            return nombres.get(obj.trabajador_id)
+        trab = Trabajador.objects.filter(pk=obj.trabajador_id).only("apellidos_nombres").first()
+        return trab.apellidos_nombres if trab else None
+
+    def get_turno_nombre(self, obj: AsistenciaDiaria) -> str | None:
+        return obj.turno.nombre if obj.turno_id and obj.turno else None
+
+    def get_horas_trabajadas(self, obj: AsistenciaDiaria) -> float:
+        return round(obj.minutos_trabajados / 60.0, 2)
+
+
+class CalculoAsistenciaSerializer(serializers.Serializer):
+    """Parámetros de `POST /api/asistencia/asistencia-diaria/calcular/` (o `/recalcular/`)."""
+
+    empresa_id = serializers.IntegerField(required=False, min_value=1)
+    trabajador_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    periodo = serializers.CharField(required=False, allow_blank=False, max_length=6)
+    desde = serializers.DateField(required=False)
+    hasta = serializers.DateField(required=False)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "trabajador_id" not in data and "trabajador" in data:
+            copia = dict(data)
+            copia["trabajador_id"] = copia["trabajador"]
+            data = copia
+        return super().to_internal_value(data)
+
+    def validate(self, datos: dict) -> dict:
+        periodo = datos.get("periodo")
+        desde = datos.get("desde")
+        hasta = datos.get("hasta")
+        if periodo and (desde is None and hasta is None):
+            desde, hasta = servicio_consolidacion.rango_mes_de_periodo(periodo)
+            datos["desde"] = desde
+            datos["hasta"] = hasta
+        elif desde is None or hasta is None:
+            errores = {}
+            if desde is None:
+                errores["desde"] = ["Indique «desde» y «hasta» (AAAA-MM-DD), o «periodo» (AAAAMM)."]
+            if hasta is None:
+                errores["hasta"] = ["Indique «desde» y «hasta» (AAAA-MM-DD), o «periodo» (AAAAMM)."]
+            raise serializers.ValidationError(errores)
+        if datos["desde"] > datos["hasta"]:
+            raise serializers.ValidationError(
+                {"desde": ["«desde» no puede ser posterior a «hasta»."]}
+            )
+        return datos
 
