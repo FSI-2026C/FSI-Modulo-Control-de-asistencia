@@ -836,3 +836,232 @@ class FeriadoViewSet(viewsets.ModelViewSet):
         feriado = self.get_object()
         servicio_horarios.eliminar_feriado(feriado, actor=obtener_actor(request))
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ======================================================================
+# HU-05 · Periodos de asistencia y consolidación diaria
+# ======================================================================
+from rest_framework.decorators import action
+from asistencia.models import AsistenciaDiaria, PeriodoAsistencia
+from asistencia.serializers import (
+    AsistenciaDiariaSerializer,
+    CalculoAsistenciaSerializer,
+    PeriodoAsistenciaSerializer,
+)
+from asistencia.services import consolidacion as servicio_consolidacion
+
+
+@extend_schema_view(
+    list=extend_schema(summary="Listar periodos mensuales de asistencia", tags=["Periodos"]),
+    retrieve=extend_schema(summary="Detalle de un periodo de asistencia", tags=["Periodos"]),
+    create=extend_schema(
+        summary="Abrir periodo mensual de asistencia",
+        description="Registra un periodo mensual `AAAAMM` en estado abierto (`ABI`). Solo RR.HH. (403).",
+        tags=["Periodos"],
+    ),
+)
+class PeriodoAsistenciaViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Periodos mensuales de asistencia (`AAAAMM`). Endpoint: /api/asistencia/periodos/."""
+
+    serializer_class = PeriodoAsistenciaSerializer
+    queryset = PeriodoAsistencia.objects.all()
+    pagination_class = None
+    http_method_names = ["get", "post", "head", "options"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            if not obtener_perfil(request).es_rrhh:
+                raise PermissionDenied("Solo el personal de RR.HH. puede administrar periodos de asistencia.")
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        perfil = obtener_perfil(self.request)
+        if not perfil.identificado and perfil.empresa_id is None:
+            raise PermissionDenied("Debe identificarse para consultar periodos.")
+        empresa_id = perfil.empresa_id or _entero_query(
+            self.request.query_params.get("empresa_id"), "empresa_id"
+        )
+        if empresa_id is not None:
+            queryset = queryset.filter(empresa_id=empresa_id)
+        estado = (self.request.query_params.get("estado") or "").strip().upper()
+        if estado:
+            if estado not in ("ABI", "CER"):
+                raise ValidationError({"estado": ["Valor inválido. Use ABI o CER."]})
+            queryset = queryset.filter(estado=estado)
+        periodo = (self.request.query_params.get("periodo") or "").strip()
+        if periodo:
+            queryset = queryset.filter(periodo=periodo)
+        return queryset.order_by("-periodo", "empresa_id")
+
+    def get_serializer_context(self):
+        contexto = super().get_serializer_context()
+        perfil = obtener_perfil(self.request)
+        if perfil.empresa_id is not None:
+            contexto["empresa_id"] = perfil.empresa_id
+        return contexto
+
+    def perform_create(self, serializer):
+        serializer.save(actor=obtener_actor(self.request))
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Consultar asistencia diaria consolidada",
+        description=(
+            "Consulta la asistencia diaria calculada por trabajador y rango de fechas o periodo. "
+            "RR.HH. ve a todos los trabajadores de su empresa; un trabajador solo la suya (403, CA-09)."
+        ),
+        parameters=[
+            OpenApiParameter("trabajador_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("desde", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("hasta", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("periodo", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("estado", str, OpenApiParameter.QUERY, required=False),
+        ],
+        tags=["Asistencia Diaria"],
+    ),
+    retrieve=extend_schema(summary="Detalle de asistencia diaria", tags=["Asistencia Diaria"]),
+)
+class AsistenciaDiariaViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Consulta y cálculo de asistencia diaria (HU-05). Endpoint: /api/asistencia/asistencia-diaria/."""
+
+    serializer_class = AsistenciaDiariaSerializer
+    queryset = AsistenciaDiaria.objects.select_related("turno", "estado").all()
+    pagination_class = None
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        perfil = obtener_perfil(self.request)
+
+        if not perfil.es_rrhh:
+            if perfil.trabajador_id is None:
+                raise PermissionDenied(
+                    "No se pudo identificar al trabajador de la sesión; solo RR.HH. puede consultar a otros."
+                )
+            pedido = _entero_query(self.request.query_params.get("trabajador_id"), "trabajador_id")
+            if pedido is not None and pedido != perfil.trabajador_id:
+                raise PermissionDenied(
+                    "Solo el personal de RR.HH. puede consultar la asistencia diaria de otro trabajador."
+                )
+            queryset = queryset.filter(trabajador_id=perfil.trabajador_id)
+        else:
+            empresa_id = perfil.empresa_id or _entero_query(
+                self.request.query_params.get("empresa_id"), "empresa_id"
+            )
+            if empresa_id is not None:
+                queryset = queryset.filter(empresa_id=empresa_id)
+            pedido = _entero_query(self.request.query_params.get("trabajador_id"), "trabajador_id")
+            if pedido is not None:
+                trab = Trabajador.objects.filter(pk=pedido).first()
+                if trab is not None and perfil.empresa_id is not None and trab.empresa_id != perfil.empresa_id:
+                    raise PermissionDenied("El trabajador pertenece a otra empresa.")
+                queryset = queryset.filter(trabajador_id=pedido)
+
+        if self.action != "list":
+            return queryset
+
+        desde = _fecha_query(self.request.query_params.get("desde"), "desde")
+        hasta = _fecha_query(self.request.query_params.get("hasta"), "hasta")
+        if desde and hasta and desde > hasta:
+            raise ValidationError({"desde": ["«desde» no puede ser posterior a «hasta»."]})
+        if desde is not None:
+            queryset = queryset.filter(fecha__gte=desde)
+        if hasta is not None:
+            queryset = queryset.filter(fecha__lte=hasta)
+
+        periodo = (self.request.query_params.get("periodo") or "").strip()
+        if periodo:
+            servicio_consolidacion.rango_mes_de_periodo(periodo)
+            queryset = queryset.filter(periodo=periodo)
+
+        estado = (self.request.query_params.get("estado") or "").strip().upper()
+        if estado:
+            queryset = queryset.filter(estado_id=estado)
+
+        return queryset.order_by("fecha", "trabajador_id")
+
+    def get_object(self):
+        fila = super().get_object()
+        perfil = obtener_perfil(self.request)
+        if not perfil.es_rrhh and perfil.trabajador_id != fila.trabajador_id:
+            raise PermissionDenied(
+                "Solo el personal de RR.HH. puede consultar la asistencia diaria de otro trabajador."
+            )
+        return fila
+
+    def list(self, request, *args, **kwargs):
+        filas = list(self.filter_queryset(self.get_queryset()))
+        ids = {f.trabajador_id for f in filas}
+        nombres = (
+            dict(Trabajador.objects.filter(pk__in=ids).values_list("pk", "apellidos_nombres"))
+            if ids
+            else {}
+        )
+        contexto = self.get_serializer_context()
+        contexto["nombres_trabajadores"] = nombres
+        serializer = self.get_serializer(filas, many=True, context=contexto)
+        return Response(serializer.data)
+
+    def _ejecutar_calculo(self, request):
+        perfil = obtener_perfil(request)
+        if not perfil.es_rrhh:
+            raise PermissionDenied("Solo el personal de RR.HH. puede calcular o recalcular la asistencia diaria.")
+
+        entrada = CalculoAsistenciaSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        datos = entrada.validated_data
+
+        empresa_id = datos.get("empresa_id") or perfil.empresa_id
+        if perfil.empresa_id is not None and empresa_id is not None and empresa_id != perfil.empresa_id:
+            raise PermissionDenied("No puede consolidar la asistencia de otra empresa.")
+
+        filas = servicio_consolidacion.calcular_asistencia_rango(
+            desde=datos["desde"],
+            hasta=datos["hasta"],
+            empresa_id=empresa_id,
+            trabajador_id=datos.get("trabajador_id"),
+            actor=obtener_actor(request),
+        )
+        ids = {f.trabajador_id for f in filas}
+        nombres = (
+            dict(Trabajador.objects.filter(pk__in=ids).values_list("pk", "apellidos_nombres"))
+            if ids
+            else {}
+        )
+        contexto = self.get_serializer_context()
+        contexto["nombres_trabajadores"] = nombres
+        salida = AsistenciaDiariaSerializer(filas, many=True, context=contexto).data
+        return Response({"count": len(salida), "results": salida}, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Calcular o recalcular asistencia diaria",
+        description=(
+            "Consolida la asistencia diaria en `[desde, hasta]` o en `periodo` (`AAAAMM`). "
+            "Idempotente y sin alterar marcaciones (CA-07); exige periodo abierto (CA-08) y perfil RR.HH. (403)."
+        ),
+        request=CalculoAsistenciaSerializer,
+        tags=["Asistencia Diaria"],
+    )
+    @action(detail=False, methods=["post"], url_path="calcular")
+    def calcular(self, request):
+        return self._ejecutar_calculo(request)
+
+    @extend_schema(
+        summary="Recalcular asistencia diaria",
+        request=CalculoAsistenciaSerializer,
+        tags=["Asistencia Diaria"],
+    )
+    @action(detail=False, methods=["post"], url_path="recalcular")
+    def recalcular(self, request):
+        return self._ejecutar_calculo(request)

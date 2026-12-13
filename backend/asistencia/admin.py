@@ -2,10 +2,12 @@ from django.contrib import admin
 
 from .models import (
     AsignacionTurno,
+    AsistenciaDiaria,
     Dispositivo,
     EstadoAsistencia,
     Feriado,
     Marcacion,
+    PeriodoAsistencia,
     TipoDispositivo,
     TipoMarcacion,
     TipoPermiso,
@@ -151,6 +153,39 @@ class AsignacionTurnoAdmin(admin.ModelAdmin):
     )
     list_filter = ("estado", "empresa_id", "turno")
     readonly_fields = ("creado_en", "actualizado_en")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PeriodoAsistencia)
+class PeriodoAsistenciaAdmin(admin.ModelAdmin):
+    list_display = ("periodo", "empresa_id", "fecha_inicio", "fecha_fin", "estado", "reaperturas")
+    list_filter = ("estado", "empresa_id")
+    readonly_fields = ("creado_en", "actualizado_en", "cerrado_en")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(AsistenciaDiaria)
+class AsistenciaDiariaAdmin(admin.ModelAdmin):
+    list_display = (
+        "trabajador_id",
+        "fecha",
+        "empresa_id",
+        "turno",
+        "estado",
+        "minutos_trabajados",
+        "minutos_tardanza",
+        "minutos_extra",
+        "periodo",
+    )
+    list_filter = ("estado", "empresa_id", "periodo")
+    readonly_fields = ("creado_en", "actualizado_en", "recalculado_en")
+
+    def has_add_permission(self, request):
+        return False
 
     def has_delete_permission(self, request, obj=None):
         return False
