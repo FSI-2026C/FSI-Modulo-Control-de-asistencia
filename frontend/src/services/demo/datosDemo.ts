@@ -2,6 +2,9 @@ import type { Trabajador } from '@/types/comun'
 import type { Dispositivo, Sede } from '@/types/dispositivos'
 import type { Marcacion, TipoMarcacion } from '@/types/marcaciones'
 import type { DiaTurno, NumeroDia, Turno } from '@/types/turnos'
+import type { AsignacionTurno, Feriado } from '@/types/horariosTrabajador'
+import type { AsistenciaDiaria } from '@/types/asistenciaDiaria'
+import type { PeriodoAsistencia, ResumenCentroCosto, ResumenPeriodo } from '@/types/cierrePeriodo'
 import { sumarDias } from '@/utils/fechas'
 import { DIAS_SEMANA } from '@/utils/textos'
 
@@ -16,6 +19,12 @@ export interface DatosDemo {
   sedes: Sede[]
   turnos: Turno[]
   marcaciones: Marcacion[]
+  asignacionesTurno: AsignacionTurno[]
+  feriados: Feriado[]
+  asistenciaDiaria: AsistenciaDiaria[]
+  periodos: PeriodoAsistencia[]
+  resumenPeriodos: ResumenPeriodo[]
+  horasPorCentroCosto: ResumenCentroCosto[]
 }
 
 export const TRABAJADORES_DEMO: Trabajador[] = [
@@ -202,11 +211,98 @@ function crearMarcacionesDemo(hoy: string): Marcacion[] {
 }
 
 export function crearDatosDemo(hoy: string): DatosDemo {
+  const turnos = crearTurnosDemo()
+  const periodoActual = hoy.slice(0, 7).replace('-', '')
+  const fechaMesAnterior = new Date(Date.UTC(Number(hoy.slice(0, 4)), Number(hoy.slice(5, 7)) - 2, 1))
+  const periodoCerrado = `${fechaMesAnterior.getUTCFullYear()}${String(fechaMesAnterior.getUTCMonth() + 1).padStart(2, '0')}`
+  const inicioAsignacion = sumarDias(hoy, -90)
+  const asignacionesTurno: AsignacionTurno[] = TRABAJADORES_DEMO.map((trabajador) => {
+    const turno = turnos[(trabajador.id - 1) % turnos.length]!
+    return {
+      id: trabajador.id,
+      trabajadorId: trabajador.id,
+      trabajadorNombre: trabajador.nombre,
+      turnoId: turno.id,
+      turnoNombre: turno.nombre,
+      horaEntrada: turno.horaEntrada,
+      horaSalida: turno.horaSalida,
+      fechaInicio: inicioAsignacion,
+      fechaFin: null,
+      estado: 'A',
+    }
+  })
+  const feriados: Feriado[] = [
+    { id: 1, fecha: `${hoy.slice(0, 4)}-10-08`, descripcion: 'Combate de Angamos', establecimientoId: null, establecimientoNombre: null, estado: 'A' },
+    { id: 2, fecha: `${hoy.slice(0, 4)}-12-08`, descripcion: 'Inmaculada Concepción', establecimientoId: null, establecimientoNombre: null, estado: 'A' },
+    { id: 3, fecha: `${hoy.slice(0, 4)}-12-09`, descripcion: 'Feriado de sede', establecimientoId: 2, establecimientoNombre: 'Sede Cayma', estado: 'A' },
+  ]
+  const asistenciaDiaria: AsistenciaDiaria[] = []
+  for (let atras = 14; atras >= 1; atras--) {
+    const fecha = sumarDias(hoy, -atras)
+    const diaSemana = new Date(`${fecha}T12:00:00Z`).getUTCDay()
+    if (diaSemana === 0 || diaSemana === 6) continue
+    for (const trabajador of TRABAJADORES_DEMO) {
+      const tardanza = (trabajador.id + atras) % 5 === 0 ? 12 : 0
+      const falta = (trabajador.id * 3 + atras) % 19 === 0
+      const turno = turnos[(trabajador.id - 1) % turnos.length]!
+      const estado = falta ? 'FAL' : tardanza ? 'TAR' : 'PRE'
+      asistenciaDiaria.push({
+        id: asistenciaDiaria.length + 1,
+        trabajadorId: trabajador.id,
+        trabajadorNombre: trabajador.nombre,
+        fecha,
+        periodo: fecha.slice(0, 7).replace('-', ''),
+        turnoNombre: turno.nombre,
+        primeraEntrada: falta ? null : `${turno.horaEntrada}:00`,
+        ultimaSalida: falta ? null : `${turno.horaSalida}:00`,
+        minutosTrabajados: falta ? 0 : 480,
+        horasTrabajadas: falta ? 0 : 8,
+        minutosTardanza: tardanza,
+        minutosExtra: (trabajador.id + atras) % 7 === 0 ? 30 : 0,
+        estado,
+        estadoDescripcion: falta ? 'Falta' : tardanza ? 'Tardanza' : 'Presente',
+      })
+    }
+  }
+  const periodos: PeriodoAsistencia[] = [
+    { id: 1, empresaId: 1, periodo: periodoActual, fechaInicio: `${hoy.slice(0, 7)}-01`, fechaFin: hoy, estado: 'ABI', cerradoEn: null, cerradoPor: null, reaperturas: 0, motivoReapertura: null },
+    { id: 2, empresaId: 1, periodo: periodoCerrado, fechaInicio: `${periodoCerrado.slice(0, 4)}-${periodoCerrado.slice(4)}-01`, fechaFin: `${periodoCerrado.slice(0, 4)}-${periodoCerrado.slice(4)}-${new Date(Date.UTC(Number(periodoCerrado.slice(0, 4)), Number(periodoCerrado.slice(4)), 0)).getUTCDate()}`, estado: 'CER', cerradoEn: new Date().toISOString(), cerradoPor: 'rrhh.demo', reaperturas: 0, motivoReapertura: null },
+  ]
+  const resumenPeriodos: ResumenPeriodo[] = TRABAJADORES_DEMO.map((trabajador, indice) => ({
+    periodo: periodoCerrado,
+    trabajadorId: trabajador.id,
+    trabajadorNombre: trabajador.nombre,
+    numeroDocumento: `70${String(trabajador.id).padStart(7, '0')}`,
+    centroCostoId: (trabajador.id % 2) + 1,
+    centroCostoCodigo: (trabajador.id % 2) + 1 === 1 ? 'CC-ADM' : 'CC-OPS',
+    centroCostoDescripcion: (trabajador.id % 2) + 1 === 1 ? 'Administración' : 'Operaciones',
+    diasLaborables: 22,
+    diasTrabajados: 20 - (indice % 3),
+    numTardanzas: indice % 4,
+    minutosTardanza: (indice % 4) * 12,
+    diasFalta: indice % 2,
+    diasFaltaJustificada: 0,
+    diasPermiso: indice % 3 === 0 ? 1 : 0,
+    diasVacaciones: 0,
+    diasDescansoMedico: 0,
+    horasTrabajadas: 160 + indice * 2,
+    horasExtra: indice % 2 ? 2 : 0,
+  }))
+  const horasPorCentroCosto: ResumenCentroCosto[] = [
+    { periodo: periodoCerrado, centroCostoId: 1, codigo: 'CC-ADM', descripcion: 'Administración', trabajadores: 3, diasTrabajados: 58, horasTrabajadas: 464, horasExtra: 4, horasTotales: 468 },
+    { periodo: periodoCerrado, centroCostoId: 2, codigo: 'CC-OPS', descripcion: 'Operaciones', trabajadores: 3, diasTrabajados: 57, horasTrabajadas: 456, horasExtra: 2, horasTotales: 458 },
+  ]
   return {
     trabajadores: TRABAJADORES_DEMO.map((t) => ({ ...t })),
     dispositivos: crearDispositivosDemo(),
     sedes: SEDES_DEMO.map((sede) => ({ ...sede })),
-    turnos: crearTurnosDemo(),
+    turnos,
     marcaciones: crearMarcacionesDemo(hoy),
+    asignacionesTurno,
+    feriados,
+    asistenciaDiaria,
+    periodos,
+    resumenPeriodos,
+    horasPorCentroCosto,
   }
 }

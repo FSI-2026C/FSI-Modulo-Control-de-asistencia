@@ -11,6 +11,9 @@ import type {
   SolicitudPermiso,
   TipoPermiso,
 } from '@/types/correcciones'
+import type { AsistenciaDiaria, FiltrosAsistenciaDiaria, SolicitudRecalculoAsistencia } from '@/types/asistenciaDiaria'
+import type { ArchivoExcel, PeriodoAsistencia, ResumenCentroCosto, ResumenPeriodo } from '@/types/cierrePeriodo'
+import type { AsignacionTurno, DatosAsignacionTurno, DatosFeriado, Feriado, FiltroEstadoHorario } from '@/types/horariosTrabajador'
 
 /**
  * Contratos que usan las pantallas. Hay dos implementaciones intercambiables:
@@ -69,6 +72,31 @@ export interface CorreccionesServicio {
   registrarMarcacionManual(datos: DatosMarcacionManual): Promise<unknown>
 }
 
+export interface HorariosTrabajadorServicio {
+  listarAsignaciones(filtro: FiltroEstadoHorario, senal?: AbortSignal): Promise<AsignacionTurno[]>
+  crearAsignacion(datos: DatosAsignacionTurno): Promise<AsignacionTurno>
+  cerrarAsignacion(id: number, fechaFin: string): Promise<AsignacionTurno>
+  listarFeriados(filtro: FiltroEstadoHorario, senal?: AbortSignal): Promise<Feriado[]>
+  crearFeriado(datos: DatosFeriado): Promise<Feriado>
+  actualizarFeriado(id: number, datos: DatosFeriado): Promise<Feriado>
+  darDeBajaFeriado(id: number): Promise<void>
+}
+
+export interface AsistenciaDiariaServicio {
+  listar(filtros: FiltrosAsistenciaDiaria, senal?: AbortSignal): Promise<AsistenciaDiaria[]>
+  recalcular(datos: SolicitudRecalculoAsistencia): Promise<number>
+}
+
+export interface CierrePeriodoServicio {
+  listarPeriodos(senal?: AbortSignal): Promise<PeriodoAsistencia[]>
+  abrirPeriodo(periodo: string): Promise<PeriodoAsistencia>
+  cerrarPeriodo(id: number, consolidar: boolean): Promise<PeriodoAsistencia>
+  reabrirPeriodo(id: number, motivo: string): Promise<PeriodoAsistencia>
+  consultarResumen(periodo: string, senal?: AbortSignal): Promise<ResumenPeriodo[]>
+  horasPorCentroCosto(periodo: string, senal?: AbortSignal): Promise<ResumenCentroCosto[]>
+  exportarExcel(filtros: { periodo?: string; periodoId?: number; desde?: string; hasta?: string }): Promise<ArchivoExcel>
+}
+
 export interface Servicios {
   turnos: TurnosServicio
   marcaciones: MarcacionesServicio
@@ -76,4 +104,7 @@ export interface Servicios {
   trabajadores: TrabajadoresServicio
   sesion: SesionServicio
   correcciones: CorreccionesServicio
+  horariosTrabajador: HorariosTrabajadorServicio
+  asistenciaDiaria: AsistenciaDiariaServicio
+  cierrePeriodo: CierrePeriodoServicio
 }

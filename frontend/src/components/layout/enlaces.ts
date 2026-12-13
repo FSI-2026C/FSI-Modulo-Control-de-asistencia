@@ -14,4 +14,7 @@ export const ENLACES: readonly EnlaceNavegacion[] = [
   { ruta: '/consulta', texto: 'Consulta', icono: IconoConsulta },
   { ruta: '/dispositivos', texto: 'Dispositivos', icono: IconoDispositivos },
   { ruta: '/correcciones', texto: 'Permisos', icono: IconoCheck },
+  { ruta: '/horarios', texto: 'Horarios', icono: IconoTurnos },
+  { ruta: '/asistencia-diaria', texto: 'Asistencia', icono: IconoConsulta },
+  { ruta: '/cierre-periodo', texto: 'Cierre', icono: IconoCheck },
 ]
