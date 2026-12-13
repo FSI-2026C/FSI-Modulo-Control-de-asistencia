@@ -10,7 +10,7 @@ from collections import Counter
 
 from rest_framework import serializers
 
-from asistencia.models import Dispositivo, Marcacion, SiNo, TipoDispositivo, Turno, TurnoDia
+from asistencia.models import Dispositivo, Estado, Marcacion, SiNo, TipoDispositivo, Turno, TurnoDia
 from asistencia.services import marcaciones as servicio_marcaciones
 from asistencia.services import turnos as servicio_turnos
 from asistencia.validators import validar_texto_libre
@@ -131,7 +131,7 @@ class TurnoSerializer(serializers.ModelSerializer):
         return valor
 
     def validate_dias(self, dias: list[dict]) -> list[dict]:
-        """CA-05: un día de la semana no puede repetirse dentro del mismo turno."""
+        """CA-05 / Issue #62: sin días repetidos y con al menos un día laborable."""
         conteo = Counter(d["dia_semana"] for d in dias)
         repetidos = sorted(dia for dia, veces in conteo.items() if veces > 1)
         if repetidos:
@@ -139,6 +139,8 @@ class TurnoSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 f"El día de la semana no puede repetirse en el mismo turno: {nombres}."
             )
+        if not any(d.get("laborable", SiNo.SI) == SiNo.SI for d in dias):
+            raise serializers.ValidationError(servicio_turnos.MENSAJE_DIA_LABORABLE)
         return dias
 
     # ------------------------------------------------------------------
@@ -154,6 +156,16 @@ class TurnoSerializer(serializers.ModelSerializer):
 
     def validate(self, datos: dict) -> dict:
         errores = {}
+
+        # Issue #62: un turno dado de baja (estado I) no puede editarse.
+        if self.instance is not None and self.instance.estado == Estado.INACTIVO:
+            errores["estado"] = [
+                f"El turno «{self.instance.nombre}» está dado de baja (estado I) y no puede editarse."
+            ]
+
+        # Issue #62: al crear (o reemplazar con PUT) es obligatorio definir al menos un día laborable.
+        if "dias" not in datos and (self.instance is None or not self.partial):
+            errores["dias"] = [servicio_turnos.MENSAJE_DIA_LABORABLE]
 
         # CA-02: nombre único por empresa (sin distinguir mayúsculas).
         empresa_id = self._valor(datos, "empresa_id")

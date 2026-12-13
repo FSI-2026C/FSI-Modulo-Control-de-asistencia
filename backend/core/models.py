@@ -73,6 +73,6 @@ class RegistroDiaSimulado(models.Model):
     es_feriado = models.BooleanField(default=False)
     observacion = models.CharField(max_length=160, blank=True)
     class Meta:
-        db_table = 'public"."core_registrodiasimulado'
+        db_table = "core_registrodiasimulado"
         constraints = [models.UniqueConstraint(fields=["trabajador", "fecha"], name="uq_registro_simulado_trabajador_fecha")]
         ordering = ["fecha", "trabajador_id"]

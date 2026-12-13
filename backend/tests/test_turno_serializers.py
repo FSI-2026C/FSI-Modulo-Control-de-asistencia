@@ -18,6 +18,7 @@ def _payload(**extra):
         "tolerancia_min": 10,
         "refrigerio_min": 60,
         "cruza_medianoche": "N",
+        "dias": [{"dia_semana": 1, "laborable": "S"}],
     }
     datos.update(extra)
     return datos
@@ -176,3 +177,44 @@ def test_campos_de_auditoria_y_estado_son_de_solo_lectura():
     assert turno.estado == "A"
     assert turno.creado_por == "rrhh"
     assert turno.actualizado_por is None
+
+
+# ----------------------------------------------------------------------
+# Issue #62 · Bloquear edición de inactivos y exigir al menos un día laborable
+# ----------------------------------------------------------------------
+def test_issue62_crear_sin_dias_o_con_lista_vacia_es_invalido():
+    sin_clave = _payload()
+    sin_clave.pop("dias")
+    s1 = TurnoSerializer(data=sin_clave)
+    assert not s1.is_valid()
+    assert "dias" in s1.errors
+
+    s2 = TurnoSerializer(data=_payload(dias=[]))
+    assert not s2.is_valid()
+    assert "dias" in s2.errors
+
+
+def test_issue62_crear_sin_dias_laborables_es_invalido():
+    s = TurnoSerializer(
+        data=_payload(dias=[{"dia_semana": 6, "laborable": "N"}, {"dia_semana": 7, "laborable": "N"}])
+    )
+    assert not s.is_valid()
+    assert "dias" in s.errors
+
+
+def test_issue62_editar_turno_inactivo_es_invalido():
+    turno = Turno.objects.create(
+        empresa_id=1,
+        nombre="Mañana",
+        hora_entrada=time(8),
+        hora_salida=time(17),
+        estado="I",
+        creado_por="t",
+    )
+    parcial = TurnoSerializer(turno, data={"tolerancia_min": 20}, partial=True)
+    assert not parcial.is_valid()
+    assert "estado" in parcial.errors
+
+    completo = TurnoSerializer(turno, data=_payload(tolerancia_min=20))
+    assert not completo.is_valid()
+    assert "estado" in completo.errors
