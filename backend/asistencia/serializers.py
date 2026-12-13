@@ -1079,3 +1079,74 @@ class HoraExtraSerializer(serializers.ModelSerializer):
         trab = Trabajador.objects.filter(pk=obj.trabajador_id).only("apellidos_nombres").first()
         return trab.apellidos_nombres if trab else None
 
+
+# ======================================================================
+# HU-07 · Cierre mensual, vista resumen y horas por centro de costo
+# ======================================================================
+class CerrarPeriodoSerializer(serializers.Serializer):
+    """Parámetros opcionales para cerrar un periodo mensual (`CA-01` de HU-07)."""
+
+    empresa_id = serializers.IntegerField(required=False, min_value=1)
+    periodo = serializers.CharField(required=False, max_length=6)
+    consolidar = serializers.BooleanField(required=False, default=False)
+
+
+class ReabrirPeriodoSerializer(serializers.Serializer):
+    """Parámetros para reabrir un periodo cerrado con motivo obligatorio (`CA-03` de HU-07)."""
+
+    empresa_id = serializers.IntegerField(required=False, min_value=1)
+    periodo = serializers.CharField(required=False, max_length=6)
+    motivo = serializers.CharField(
+        max_length=300,
+        required=True,
+        allow_blank=False,
+        validators=[validar_texto_libre],
+        help_text="Justificación obligatoria para reabrir el periodo (máx. 300, sin | / \\).",
+    )
+
+
+class ResumenPeriodoSerializer(serializers.Serializer):
+    """Fila de `asistencia.v_resumen_periodo` (`CA-04` de HU-07, solo periodos cerrados)."""
+
+    empresa_id = serializers.IntegerField()
+    periodo = serializers.CharField()
+    trabajador_id = serializers.IntegerField()
+    trabajador_codigo = serializers.CharField(allow_null=True)
+    tipo_documento = serializers.CharField(allow_null=True)
+    numero_documento = serializers.CharField(allow_null=True)
+    trabajador_nombre = serializers.CharField(allow_null=True)
+    centro_costo_id = serializers.IntegerField(allow_null=True)
+    centro_costo_codigo = serializers.CharField(allow_null=True)
+    centro_costo_descripcion = serializers.CharField(allow_null=True)
+    dias_laborables = serializers.IntegerField()
+    dias_trabajados = serializers.IntegerField()
+    num_tardanzas = serializers.IntegerField()
+    min_tardanza = serializers.IntegerField()
+    dias_falta = serializers.IntegerField()
+    dias_falta_just = serializers.IntegerField()
+    dias_permiso = serializers.IntegerField()
+    dias_vacaciones = serializers.IntegerField()
+    dias_desc_medico = serializers.IntegerField()
+    min_trabajados = serializers.IntegerField()
+    horas_trabajadas = serializers.FloatField()
+    min_extra = serializers.IntegerField()
+    horas_extra = serializers.FloatField()
+    cerrado_en = serializers.DateTimeField(allow_null=True)
+
+
+class ResumenCentroCostoSerializer(serializers.Serializer):
+    """Agregado de horas trabajadas y horas extra por centro de costo (`CA-08` de HU-07)."""
+
+    empresa_id = serializers.IntegerField()
+    periodo = serializers.CharField()
+    centro_costo_id = serializers.IntegerField(allow_null=True)
+    centro_costo_codigo = serializers.CharField(allow_null=True)
+    centro_costo_descripcion = serializers.CharField(allow_null=True)
+    trabajadores = serializers.IntegerField()
+    dias_trabajados = serializers.IntegerField()
+    min_trabajados = serializers.IntegerField()
+    horas_trabajadas = serializers.FloatField()
+    min_extra = serializers.IntegerField()
+    horas_extra = serializers.FloatField()
+    horas_totales = serializers.FloatField()
+

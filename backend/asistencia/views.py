@@ -946,6 +946,128 @@ class PeriodoAsistenciaViewSet(
     def perform_create(self, serializer):
         serializer.save(actor=obtener_actor(self.request))
 
+    @extend_schema(
+        summary="Cerrar periodo mensual de asistencia (por ID)",
+        description="Cierra el periodo (`ABI` → `CER`), bloquea modificaciones y registra `CIE` en bitácora. Solo RR.HH. (403, CA-01).",
+        request=None,
+        tags=["Periodos"],
+    )
+    @action(detail=True, methods=["post"], url_path="cerrar")
+    def cerrar_detalle(self, request, pk=None):
+        from asistencia.serializers import CerrarPeriodoSerializer
+        from asistencia.services import cierre as _cierre
+
+        periodo_obj = self.get_object()
+        entrada = CerrarPeriodoSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        cerrado = _cierre.cerrar_periodo(
+            empresa_id=periodo_obj.empresa_id,
+            periodo=periodo_obj.periodo,
+            actor=obtener_actor(request),
+            consolidar_antes=entrada.validated_data.get("consolidar", False),
+        )
+        return Response(self.get_serializer(cerrado).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Cerrar periodo mensual de asistencia (por código AAAAMM)",
+        tags=["Periodos"],
+    )
+    @action(detail=False, methods=["post"], url_path="cerrar")
+    def cerrar_por_codigo(self, request):
+        from asistencia.serializers import CerrarPeriodoSerializer
+        from asistencia.services import cierre as _cierre
+
+        entrada = CerrarPeriodoSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        datos = entrada.validated_data
+        codigo = (datos.get("periodo") or "").strip()
+        if not codigo:
+            raise ValidationError({"periodo": ["Indique el periodo a cerrar (AAAAMM)."]})
+        perfil = obtener_perfil(request)
+        empresa_id = datos.get("empresa_id") or perfil.empresa_id
+        if empresa_id is None:
+            raise ValidationError({"empresa_id": ["Indique la empresa del periodo."]})
+        if perfil.empresa_id is not None and empresa_id != perfil.empresa_id:
+            raise PermissionDenied("No puede cerrar periodos de otra empresa.")
+        cerrado = _cierre.cerrar_periodo(
+            empresa_id=empresa_id,
+            periodo=codigo,
+            actor=obtener_actor(request),
+            consolidar_antes=datos.get("consolidar", False),
+        )
+        return Response(self.get_serializer(cerrado).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Reabrir periodo cerrado (exige motivo y registra en bitácora)",
+        tags=["Periodos"],
+    )
+    @action(detail=True, methods=["post"], url_path="reabrir")
+    def reabrir_detalle(self, request, pk=None):
+        from asistencia.services import cierre as _cierre
+
+        periodo_obj = self.get_object()
+        motivo = request.data.get("motivo") if isinstance(request.data, dict) else None
+        reabierto = _cierre.reabrir_periodo(
+            periodo_obj=periodo_obj,
+            motivo=motivo,
+            actor=obtener_actor(request),
+        )
+        return Response(self.get_serializer(reabierto).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Reabrir periodo cerrado (por código AAAAMM)",
+        tags=["Periodos"],
+    )
+    @action(detail=False, methods=["post"], url_path="reabrir")
+    def reabrir_por_codigo(self, request):
+        from rest_framework.exceptions import NotFound
+        from asistencia.services import cierre as _cierre
+
+        datos = request.data if isinstance(request.data, dict) else {}
+        codigo = (datos.get("periodo") or "").strip()
+        if not codigo:
+            raise ValidationError({"periodo": ["Indique el periodo a reabrir (AAAAMM)."]})
+        perfil = obtener_perfil(request)
+        empresa_id = datos.get("empresa_id") or perfil.empresa_id
+        if empresa_id is None:
+            raise ValidationError({"empresa_id": ["Indique la empresa del periodo."]})
+        if perfil.empresa_id is not None and empresa_id != perfil.empresa_id:
+            raise PermissionDenied("No puede reabrir periodos de otra empresa.")
+        periodo_obj = PeriodoAsistencia.objects.filter(
+            empresa_id=empresa_id, periodo=codigo
+        ).first()
+        if periodo_obj is None:
+            raise NotFound(f"El periodo {codigo} no existe en la empresa {empresa_id}.")
+        reabierto = _cierre.reabrir_periodo(
+            periodo_obj=periodo_obj,
+            motivo=datos.get("motivo"),
+            actor=obtener_actor(request),
+        )
+        return Response(self.get_serializer(reabierto).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Descargar Excel del periodo (hojas Detalle y Resumen)",
+        tags=["Periodos"],
+    )
+    @action(detail=True, methods=["get"], url_path="exportar-excel")
+    def exportar_excel(self, request, pk=None):
+        from django.http import HttpResponse
+        from asistencia.services import cierre as _cierre
+
+        if not obtener_perfil(request).es_rrhh:
+            raise PermissionDenied("Solo el personal de RR.HH. puede exportar el Excel de asistencia.")
+        periodo_obj = self.get_object()
+        contenido, nombre = _cierre.generar_excel_asistencia(
+            empresa_id=periodo_obj.empresa_id,
+            periodo=periodo_obj.periodo,
+        )
+        respuesta = HttpResponse(
+            contenido,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        respuesta["Content-Disposition"] = f'attachment; filename="{nombre}"'
+        return respuesta
+
 
 @extend_schema_view(
     list=extend_schema(
@@ -1408,3 +1530,149 @@ class HoraExtraViewSet(
             actor=obtener_actor(request),
         )
         return Response(self.get_serializer(actualizado).data, status=status.HTTP_200_OK)
+
+
+# ======================================================================
+# HU-07 · Vista resumen de periodo, horas por centro de costo y Excel
+# ======================================================================
+from django.http import HttpResponse
+from asistencia.serializers import ResumenCentroCostoSerializer, ResumenPeriodoSerializer
+from asistencia.services import cierre as servicio_cierre
+
+PERFILES_CONSUMIDORES_RESUMEN = ("RRHH", "CONTABILIDAD", "PLANILLAS")
+
+
+def _tiene_acceso_consumidor_resumen(request, perfil) -> bool:
+    if perfil.es_rrhh:
+        return True
+    cabecera = (request.headers.get("X-Perfil") or "").strip().upper()
+    return cabecera in PERFILES_CONSUMIDORES_RESUMEN
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Consultar resumen consolidado de periodos cerrados (v_resumen_periodo)",
+        description=(
+            "Consulta la vista `asistencia.v_resumen_periodo` (solo periodos con estado `CER`, CA-04): "
+            "días trabajados, faltas, tardanzas, permisos, vacaciones, descansos médicos, horas extra y "
+            "centro de costo."
+        ),
+        parameters=[
+            OpenApiParameter("periodo", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("trabajador_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("centro_costo_id", int, OpenApiParameter.QUERY, required=False),
+        ],
+        responses={200: ResumenPeriodoSerializer(many=True)},
+        tags=["Cierre y Reportes"],
+    ),
+)
+class ResumenPeriodoViewSet(viewsets.ViewSet):
+    """Interfaz de solo lectura hacia Planillas, Contabilidad y RR.HH. (`asistencia.v_resumen_periodo`)."""
+
+    def list(self, request):
+        perfil = obtener_perfil(request)
+        es_consumidor = _tiene_acceso_consumidor_resumen(request, perfil)
+        empresa_id = perfil.empresa_id or _entero_query(
+            request.query_params.get("empresa_id"), "empresa_id"
+        )
+        trabajador_id = _entero_query(
+            request.query_params.get("trabajador_id"), "trabajador_id"
+        )
+
+        if not es_consumidor:
+            if perfil.trabajador_id is None:
+                raise PermissionDenied("Solo RR.HH., Planillas, Contabilidad o el propio trabajador pueden consultar el resumen.")
+            if trabajador_id is not None and trabajador_id != perfil.trabajador_id:
+                raise PermissionDenied("No puede consultar el resumen de otro trabajador.")
+            trabajador_id = perfil.trabajador_id
+
+        filas = servicio_cierre.consultar_resumen_periodo(
+            empresa_id=empresa_id,
+            periodo=(request.query_params.get("periodo") or "").strip() or None,
+            trabajador_id=trabajador_id,
+            centro_costo_id=_entero_query(
+                request.query_params.get("centro_costo_id"), "centro_costo_id"
+            ),
+        )
+        return Response(ResumenPeriodoSerializer(filas, many=True).data)
+
+    @extend_schema(
+        summary="Obtener horas trabajadas y horas extra por centro de costo (Contabilidad)",
+        description="Agrega `asistencia.v_resumen_periodo` por centro de costo (cuenta 62, CA-08).",
+        parameters=[OpenApiParameter("periodo", str, OpenApiParameter.QUERY, required=False)],
+        responses={200: ResumenCentroCostoSerializer(many=True)},
+        tags=["Cierre y Reportes"],
+    )
+    @action(detail=False, methods=["get"], url_path="por-centro-costo")
+    def por_centro_costo(self, request):
+        perfil = obtener_perfil(request)
+        if not _tiene_acceso_consumidor_resumen(request, perfil):
+            raise PermissionDenied(
+                "Solo Contabilidad, Planillas o RR.HH. pueden consultar las horas por centro de costo."
+            )
+        empresa_id = perfil.empresa_id or _entero_query(
+            request.query_params.get("empresa_id"), "empresa_id"
+        )
+        filas = servicio_cierre.consultar_horas_por_centro_costo(
+            empresa_id=empresa_id,
+            periodo=(request.query_params.get("periodo") or "").strip() or None,
+        )
+        return Response(ResumenCentroCostoSerializer(filas, many=True).data)
+
+    @extend_schema(
+        summary="Exportar asistencia en Excel (.xlsx) con hojas Detalle y Resumen",
+        description=(
+            "Descarga un libro `.xlsx` con las hojas `Detalle` (CA-05) y `Resumen` (CA-06). "
+            "Acepta `?periodo=AAAAMM` o `?desde=AAAA-MM-DD&hasta=AAAA-MM-DD`; la hoja `Detalle` "
+            "se puede exportar por fechas aunque el mes aún no esté cerrado (CA-07). Solo RR.HH. (403)."
+        ),
+        parameters=[
+            OpenApiParameter("periodo", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("desde", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("hasta", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("trabajador_id", int, OpenApiParameter.QUERY, required=False),
+        ],
+        tags=["Cierre y Reportes"],
+    )
+    @action(detail=False, methods=["get"], url_path="exportar-excel")
+    def exportar_excel(self, request):
+        perfil = obtener_perfil(request)
+        if not perfil.es_rrhh:
+            raise PermissionDenied("Solo el personal de RR.HH. puede exportar el archivo Excel.")
+        empresa_id = perfil.empresa_id or _entero_query(
+            request.query_params.get("empresa_id"), "empresa_id"
+        )
+        periodo = (request.query_params.get("periodo") or "").strip() or None
+        desde = _fecha_query(request.query_params.get("desde"), "desde")
+        hasta = _fecha_query(request.query_params.get("hasta"), "hasta")
+        trabajador_id = _entero_query(
+            request.query_params.get("trabajador_id"), "trabajador_id"
+        )
+        contenido, nombre = servicio_cierre.generar_excel_asistencia(
+            empresa_id=empresa_id,
+            periodo=periodo,
+            desde=desde,
+            hasta=hasta,
+            trabajador_id=trabajador_id,
+        )
+        respuesta = HttpResponse(
+            contenido,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        respuesta["Content-Disposition"] = f'attachment; filename="{nombre}"'
+        return respuesta
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Horas por centro de costo para Contabilidad",
+        parameters=[OpenApiParameter("periodo", str, OpenApiParameter.QUERY, required=False)],
+        responses={200: ResumenCentroCostoSerializer(many=True)},
+        tags=["Cierre y Reportes"],
+    ),
+)
+class HorasCentroCostoViewSet(viewsets.ViewSet):
+    """Endpoint directo `/api/asistencia/horas-centro-costo/` para el módulo de Contabilidad (CA-08)."""
+
+    def list(self, request):
+        return ResumenPeriodoViewSet().por_centro_costo(request)
