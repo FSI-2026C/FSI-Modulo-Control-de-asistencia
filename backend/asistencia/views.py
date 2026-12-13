@@ -170,7 +170,7 @@ PARAMETRO_EMPRESA = OpenApiParameter(
             "y `creado_por` completos (CA-01). Reglas: nombre único por empresa y sin `| / \\` "
             "(CA-02, CA-09); si `hora_salida` es anterior a `hora_entrada` debe enviarse "
             "`cruza_medianoche = S` (CA-03); tolerancia 0-120 y refrigerio 0-180 (CA-04); "
-            "días 1 = lunes … 7 = domingo sin repetir (CA-05).\n\n"
+            "días 1 = lunes … 7 = domingo sin repetir y con al menos un día laborable (CA-05, #62).\n\n"
             "Mientras no haya autenticación, el actor de auditoría se toma de la cabecera "
             "`X-Usuario`; si falta se registra `sistema`."
         ),
@@ -187,16 +187,20 @@ PARAMETRO_EMPRESA = OpenApiParameter(
     update=extend_schema(
         summary="Editar turno (completo)",
         description=(
-            "Reemplaza todos los campos. Si se envía `dias`, los días quedan exactamente como "
-            "la lista recibida (los que ya no vienen pasan a estado I). Actualiza "
-            "`actualizado_en` y `actualizado_por`; el `id` no cambia (CA-06)."
+            "Reemplaza todos los campos de un turno activo (un turno dado de baja no puede editarse, #62). "
+            "Los días quedan exactamente como la lista recibida (con al menos un día laborable; "
+            "los que ya no vienen pasan a estado I). Actualiza `actualizado_en` y `actualizado_por`; "
+            "el `id` no cambia (CA-06)."
         ),
         examples=[EJEMPLO_PETICION, EJEMPLO_RESPUESTA, EJEMPLO_ERROR_400],
         tags=["Turnos"],
     ),
     partial_update=extend_schema(
         summary="Editar turno (parcial)",
-        description="Modifica solo los campos enviados. Actualiza `actualizado_en` y `actualizado_por` (CA-06).",
+        description=(
+            "Modifica solo los campos enviados sobre un turno activo (un turno dado de baja responde 400, #62). "
+            "Actualiza `actualizado_en` y `actualizado_por` (CA-06)."
+        ),
         examples=[
             OpenApiExample(
                 "Cambiar tolerancia",

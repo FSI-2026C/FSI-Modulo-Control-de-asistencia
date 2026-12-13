@@ -261,6 +261,68 @@ def test_detalle_inexistente_responde_404(api):
 
 
 # ----------------------------------------------------------------------
+# Issue #62 · Bloquear edición de inactivos y exigir al menos un día laborable
+# ----------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "dias",
+    [
+        None,
+        [],
+        [{"dia_semana": 6, "laborable": "N"}, {"dia_semana": 7, "laborable": "N"}],
+    ],
+)
+def test_issue62_crear_turno_sin_dias_laborables_responde_400(api, dias):
+    datos = _payload()
+    if dias is None:
+        datos.pop("dias")
+    else:
+        datos["dias"] = dias
+    respuesta = api.post(URL, datos, format="json")
+    assert respuesta.status_code == 400
+    assert "dias" in respuesta.data
+    assert Turno.objects.count() == 0
+
+
+def test_issue62_editar_turno_sin_dias_laborables_responde_400(api):
+    creado = _crear(api)
+    r_patch = api.patch(f"{URL}{creado['id']}/", {"dias": []}, format="json")
+    assert r_patch.status_code == 400
+    assert "dias" in r_patch.data
+
+    r_put_solo_descanso = api.put(
+        f"{URL}{creado['id']}/",
+        _payload(dias=[{"dia_semana": 7, "laborable": "N"}]),
+        format="json",
+    )
+    assert r_put_solo_descanso.status_code == 400
+    assert "dias" in r_put_solo_descanso.data
+
+    sin_dias = _payload()
+    sin_dias.pop("dias")
+    r_put_sin_dias = api.put(f"{URL}{creado['id']}/", sin_dias, format="json")
+    assert r_put_sin_dias.status_code == 400
+    assert "dias" in r_put_sin_dias.data
+
+
+def test_issue62_turno_dado_de_baja_no_se_puede_editar_responde_400(api):
+    creado = _crear(api, tolerancia_min=10)
+    assert api.delete(f"{URL}{creado['id']}/").status_code == 204
+
+    r_patch = api.patch(f"{URL}{creado['id']}/", {"tolerancia_min": 30}, format="json")
+    assert r_patch.status_code == 400
+    assert "estado" in r_patch.data
+
+    r_put = api.put(f"{URL}{creado['id']}/", _payload(nombre="Editado", tolerancia_min=30), format="json")
+    assert r_put.status_code == 400
+    assert "estado" in r_put.data
+
+    turno = Turno.objects.get(pk=creado["id"])
+    assert turno.estado == "I"
+    assert turno.nombre == "Mañana"
+    assert turno.tolerancia_min == 10
+
+
+# ----------------------------------------------------------------------
 # Swagger / OpenAPI
 # ----------------------------------------------------------------------
 def test_endpoints_de_turnos_visibles_en_el_esquema_openapi(api):

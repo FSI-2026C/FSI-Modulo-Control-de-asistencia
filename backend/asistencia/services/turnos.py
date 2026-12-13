@@ -5,6 +5,7 @@ de turnos y sus días, siempre dentro de una transacción y con auditoría.
 """
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from asistencia.models import BitacoraCambio, Estado, Turno, TurnoDia
 from asistencia.services import bitacora
@@ -23,6 +24,13 @@ def _instantanea(turno: Turno) -> dict:
         d.dia_semana for d in turno.dias_activos() if d.laborable == "S"
     ] if turno.pk else []
     return valores
+from asistencia.models import Estado, SiNo, Turno, TurnoDia
+
+MENSAJE_DIA_LABORABLE = "El turno debe tener al menos un día laborable (laborable = S)."
+
+
+def _tiene_dia_laborable(dias: list[dict] | None) -> bool:
+    return bool(dias) and any(d.get("laborable", SiNo.SI) == SiNo.SI for d in dias)
 
 
 def _marcar_actualizado(instancia, actor: str) -> None:
@@ -71,6 +79,8 @@ def _sincronizar_dias(turno: Turno, dias: list[dict], actor: str) -> None:
 @transaction.atomic
 def crear_turno(datos: dict, dias: list[dict] | None, actor: str) -> Turno:
     """CA-01: crea el turno activo con creado_en y creado_por; CA-05: sus días."""
+    if not _tiene_dia_laborable(dias):
+        raise ValidationError({"dias": [MENSAJE_DIA_LABORABLE]})
     turno = Turno.objects.create(
         **datos,
         estado=Estado.ACTIVO,
@@ -81,6 +91,8 @@ def crear_turno(datos: dict, dias: list[dict] | None, actor: str) -> Turno:
     bitacora.registrar_creacion(
         turno.empresa_id, BitacoraCambio.ENTIDAD_TURNO, turno.pk, _instantanea(turno), actor
     )
+
+    _sincronizar_dias(turno, dias, actor)
     return turno
 
 
@@ -89,6 +101,12 @@ def actualizar_turno(
     turno: Turno, datos: dict, dias: list[dict] | None, actor: str
 ) -> Turno:
     """CA-06: actualiza campos, completa actualizado_en/por y conserva el id."""
+    if turno.estado == Estado.INACTIVO:
+        raise ValidationError(
+            {"estado": [f"El turno «{turno.nombre}» está dado de baja (estado I) y no puede editarse."]}
+        )
+    if dias is not None and not _tiene_dia_laborable(dias):
+        raise ValidationError({"dias": [MENSAJE_DIA_LABORABLE]})
     antes = _instantanea(turno)
     for campo, valor in datos.items():
         setattr(turno, campo, valor)
