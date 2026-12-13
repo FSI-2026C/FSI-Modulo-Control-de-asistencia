@@ -2,8 +2,10 @@
 from rest_framework.routers import DefaultRouter
 
 from asistencia.views import (
+    AsignacionTurnoViewSet,
     BitacoraCambioViewSet,
     DispositivoViewSet,
+    FeriadoViewSet,
     MarcacionViewSet,
     SedeViewSet,
     TrabajadorViewSet,
@@ -19,5 +21,7 @@ router.register("sedes", SedeViewSet, basename="sede")
 router.register("trabajadores", TrabajadorViewSet, basename="trabajador")
 router.register("dispositivos", DispositivoViewSet, basename="dispositivo")
 router.register("bitacora-cambios", BitacoraCambioViewSet, basename="bitacora-cambio")
+router.register("asignaciones-turno", AsignacionTurnoViewSet, basename="asignacion-turno")
+router.register("feriados", FeriadoViewSet, basename="feriado")
 
 urlpatterns = router.urls

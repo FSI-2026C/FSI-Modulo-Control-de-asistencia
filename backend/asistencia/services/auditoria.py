@@ -36,3 +36,30 @@ def obtener_ip_origen(request) -> str | None:
     reenviada = (request.META.get("HTTP_X_FORWARDED_FOR") or "").split(",")[0].strip()
     ip = reenviada or (request.META.get("REMOTE_ADDR") or "").strip()
     return ip[:45] or None
+
+def registrar_cambio(*, empresa_id, entidad, entidad_id, accion, actor, detalle=None):
+    """Puente de compatibilidad para servicios que aún invocan auditoria.registrar_cambio."""
+    from asistencia.models import AccionCambio, BitacoraCambio
+
+    mapa_accion = {
+        "INS": AccionCambio.CREACION,
+        "UPD": AccionCambio.MODIFICACION,
+        "ANU": AccionCambio.BAJA,
+    }
+    accion_normalizada = mapa_accion.get(accion, accion)
+    entidad_normalizada = entidad.split(".")[-1]
+
+    if entidad_normalizada not in (
+        BitacoraCambio.ENTIDAD_TURNO,
+        BitacoraCambio.ENTIDAD_DISPOSITIVO,
+    ):
+        return None
+
+    return BitacoraCambio.objects.create(
+        empresa_id=empresa_id,
+        entidad=entidad_normalizada,
+        entidad_id=int(entidad_id),
+        accion=accion_normalizada,
+        detalle=detalle or {},
+        creado_por=actor,
+    )

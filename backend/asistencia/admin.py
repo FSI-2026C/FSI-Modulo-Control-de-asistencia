@@ -2,8 +2,10 @@ from django.contrib import admin
 
 from .models import (
     BitacoraCambio,
+    AsignacionTurno,
     Dispositivo,
     EstadoAsistencia,
+    Feriado,
     Marcacion,
     TipoDispositivo,
     TipoMarcacion,
@@ -141,6 +143,30 @@ class BitacoraCambioAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+@admin.register(Feriado)
+class FeriadoAdmin(admin.ModelAdmin):
+    list_display = ("id", "empresa_id", "establecimiento_id", "fecha", "descripcion", "estado")
+    list_filter = ("estado", "empresa_id")
+    search_fields = ("descripcion",)
+    readonly_fields = ("creado_en", "actualizado_en")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(AsignacionTurno)
+class AsignacionTurnoAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "empresa_id",
+        "trabajador_id",
+        "turno",
+        "fecha_inicio",
+        "fecha_fin",
+        "estado",
+    )
+    list_filter = ("estado", "empresa_id", "turno")
+    readonly_fields = ("creado_en", "actualizado_en")
 
     def has_delete_permission(self, request, obj=None):
         return False
