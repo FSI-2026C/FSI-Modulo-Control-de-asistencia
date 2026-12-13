@@ -6,8 +6,10 @@ from .models import (
     Dispositivo,
     EstadoAsistencia,
     Feriado,
+    HoraExtra,
     Marcacion,
     PeriodoAsistencia,
+    SolicitudPermiso,
     TipoDispositivo,
     TipoMarcacion,
     TipoPermiso,
@@ -186,6 +188,43 @@ class AsistenciaDiariaAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SolicitudPermiso)
+class SolicitudPermisoAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "empresa_id",
+        "trabajador_id",
+        "tipo_permiso",
+        "fecha_inicio",
+        "fecha_fin",
+        "estado",
+        "resuelto_por",
+    )
+    list_filter = ("estado", "tipo_permiso", "empresa_id")
+    readonly_fields = ("creado_en", "actualizado_en", "resuelto_en")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(HoraExtra)
+class HoraExtraAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "empresa_id",
+        "trabajador_id",
+        "fecha",
+        "minutos",
+        "estado",
+        "resuelto_por",
+    )
+    list_filter = ("estado", "empresa_id")
+    readonly_fields = ("creado_en", "actualizado_en", "resuelto_en")
 
     def has_delete_permission(self, request, obj=None):
         return False

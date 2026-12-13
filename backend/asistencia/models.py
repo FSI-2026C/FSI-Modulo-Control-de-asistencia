@@ -647,3 +647,123 @@ class AsistenciaDiaria(AuditoriaModel):
 
     def __str__(self):
         return f"Trabajador {self.trabajador_id} · {self.fecha:%Y-%m-%d} ({self.estado_id})"
+
+
+# ----------------------------------------------------------------------
+# HU-06 · SolicitudPermiso y HoraExtra
+# ----------------------------------------------------------------------
+class EstadoFlujo(models.TextChoices):
+    """Estados de flujo de aprobación (E5T_SOLICITUD_PERMISO y E5T_HORA_EXTRA)."""
+
+    PENDIENTE = "PEN", "Pendiente"
+    APROBADA = "APR", "Aprobada"
+    RECHAZADA = "REC", "Rechazada"
+    ANULADA = "ANU", "Anulada"
+
+
+class SolicitudPermiso(AuditoriaModel):
+    """E5T_SOLICITUD_PERMISO · Permisos, vacaciones, licencias y justificaciones (tabla asistencia.solicitud_permiso).
+
+    Inicia en `PEN`; solo puede transicionar una vez a un estado final (`APR`, `REC` o `ANU`).
+    """
+
+    MOTIVO_MAX = 500
+    SUSTENTO_MAX = 200
+    OBSERVACION_RES_MAX = 300
+
+    id = models.BigAutoField(primary_key=True, db_column="solicitud_id")
+    empresa_id = models.BigIntegerField()
+    trabajador_id = models.BigIntegerField()
+    tipo_permiso = models.ForeignKey(
+        TipoPermiso,
+        on_delete=models.PROTECT,
+        related_name="solicitudes",
+        db_column="tipo_permiso",
+    )
+    fecha_inicio = models.DateField()
+    fecha_fin = models.DateField()
+    motivo = models.CharField(max_length=500)
+    sustento_ref = models.CharField(max_length=200, null=True, blank=True)
+    estado = models.CharField(
+        max_length=3, choices=EstadoFlujo.choices, default=EstadoFlujo.PENDIENTE
+    )
+    resuelto_por = models.CharField(max_length=128, null=True, blank=True)
+    resuelto_en = models.DateTimeField(null=True, blank=True)
+    observacion_resolucion = models.CharField(max_length=300, null=True, blank=True)
+
+    class Meta:
+        db_table = 'asistencia"."solicitud_permiso'
+        ordering = ["-creado_en", "-id"]
+        indexes = [
+            models.Index(
+                fields=["trabajador_id", "estado", "fecha_inicio"],
+                name="ix_sol_perm_trab_est_fec",
+            ),
+            models.Index(
+                fields=["empresa_id", "estado"],
+                name="ix_sol_perm_emp_est",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(fecha_fin__gte=F("fecha_inicio")),
+                name="ck_sol_permiso_fechas",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["PEN", "APR", "REC", "ANU"]),
+                name="ck_sol_permiso_estado",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Solicitud {self.pk} · Trabajador {self.trabajador_id} · {self.tipo_permiso_id} ({self.estado})"
+
+
+class HoraExtra(AuditoriaModel):
+    """E5T_HORA_EXTRA · Trabajo adicional sujeto a aprobación (tabla asistencia.hora_extra).
+
+    Solo los registros en estado `APR` se suman a `minutos_extra` en `asistencia_diaria`.
+    """
+
+    MINUTOS_MIN = 1
+    MINUTOS_MAX = 1440
+    MOTIVO_MAX = 300
+
+    id = models.BigAutoField(primary_key=True, db_column="hora_extra_id")
+    empresa_id = models.BigIntegerField()
+    trabajador_id = models.BigIntegerField()
+    fecha = models.DateField()
+    minutos = models.PositiveSmallIntegerField()
+    motivo = models.CharField(max_length=300)
+    estado = models.CharField(
+        max_length=3, choices=EstadoFlujo.choices, default=EstadoFlujo.PENDIENTE
+    )
+    resuelto_por = models.CharField(max_length=128, null=True, blank=True)
+    resuelto_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'asistencia"."hora_extra'
+        ordering = ["-fecha", "-id"]
+        indexes = [
+            models.Index(
+                fields=["trabajador_id", "fecha", "estado"],
+                name="ix_hora_extra_trab_fec_est",
+            ),
+            models.Index(
+                fields=["empresa_id", "estado"],
+                name="ix_hora_extra_emp_est",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(minutos__gte=1) & Q(minutos__lte=1440),
+                name="ck_hora_extra_minutos_1_1440",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["PEN", "APR", "REC", "ANU"]),
+                name="ck_hora_extra_estado",
+            ),
+        ]
+
+    def __str__(self):
+        return f"HoraExtra {self.pk} · Trabajador {self.trabajador_id} · {self.fecha:%Y-%m-%d} ({self.minutos} min, {self.estado})"

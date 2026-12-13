@@ -14,6 +14,7 @@ from drf_spectacular.utils import (
     extend_schema_view,
 )
 from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
@@ -491,6 +492,42 @@ class MarcacionViewSet(
             actor=obtener_actor(self.request),
             ip_origen=obtener_ip_origen(self.request),
         )
+
+    @extend_schema(
+        summary="Registrar marcación manual por contingencia (RR.HH.)",
+        description=(
+            "Inserta una nueva marcación con `es_manual = S` y motivo obligatorio, sin editar ni "
+            "borrar las marcaciones originales (CA-01 de HU-06). Registra el evento `MAN` en la "
+            "bitácora inmutable (CA-02) y actualiza la asistencia diaria del día afectado (CA-09). "
+            "Solo personal de RR.HH. (403)."
+        ),
+        tags=["Marcaciones"],
+    )
+    @action(detail=False, methods=["post"], url_path="manual")
+    def manual(self, request):
+        from rest_framework.exceptions import PermissionDenied as _PermissionDenied
+        from asistencia.serializers import MarcacionManualSerializer
+        from asistencia.services import correcciones as _correcciones
+
+        perfil = obtener_perfil(request)
+        if not perfil.es_rrhh:
+            raise _PermissionDenied(
+                "Solo el personal de RR.HH. puede registrar marcaciones manuales."
+            )
+        entrada = MarcacionManualSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        datos = entrada.validated_data
+        marcacion = _correcciones.registrar_marcacion_manual(
+            trabajador_id=datos["trabajador"],
+            tipo_codigo=datos["tipo_marcacion"],
+            fecha_hora=datos["fecha_hora"],
+            motivo=datos["motivo"],
+            actor=obtener_actor(request),
+            codigo_dispositivo=datos.get("dispositivo") or None,
+            ip_origen=obtener_ip_origen(request),
+            empresa_sesion=perfil.empresa_id,
+        )
+        return Response(MarcacionSerializer(marcacion).data, status=status.HTTP_201_CREATED)
 
 # HU-04 · Catálogo provisional de trabajadores (sustituible por Personal).
 from asistencia.models import Dispositivo
@@ -1065,3 +1102,309 @@ class AsistenciaDiariaViewSet(
     @action(detail=False, methods=["post"], url_path="recalcular")
     def recalcular(self, request):
         return self._ejecutar_calculo(request)
+
+
+# ======================================================================
+# HU-06 · Tipos de permiso, Solicitudes de permiso y Horas extra
+# ======================================================================
+from asistencia.models import HoraExtra, SolicitudPermiso, TipoPermiso
+from asistencia.serializers import (
+    HoraExtraSerializer,
+    ResolucionFlujoSerializer,
+    SolicitudPermisoSerializer,
+    TipoPermisoSerializer,
+)
+from asistencia.services import correcciones as servicio_correcciones
+
+
+@extend_schema_view(
+    list=extend_schema(summary="Listar catálogo de tipos de permiso activos", tags=["Permisos"]),
+    retrieve=extend_schema(summary="Detalle de un tipo de permiso", tags=["Permisos"]),
+)
+class TipoPermisoViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Catálogo de tipos de permiso (`E5Z_TIPO_PERMISO`). Endpoint: /api/asistencia/tipos-permiso/."""
+
+    serializer_class = TipoPermisoSerializer
+    queryset = TipoPermiso.objects.filter(estado=Estado.ACTIVO).order_by("codigo")
+    pagination_class = None
+
+
+def _filtrar_por_visibilidad_jerarquica(queryset, perfil, params):
+    """RR.HH. ve toda su empresa; un jefe directo ve las suyas y las de sus subordinados; un trabajador solo las suyas."""
+    if perfil.es_rrhh:
+        empresa_id = perfil.empresa_id or _entero_query(params.get("empresa_id"), "empresa_id")
+        if empresa_id is not None:
+            queryset = queryset.filter(empresa_id=empresa_id)
+        trabajador_id = _entero_query(params.get("trabajador_id"), "trabajador_id")
+        if trabajador_id is not None:
+            queryset = queryset.filter(trabajador_id=trabajador_id)
+        return queryset
+
+    if perfil.trabajador_id is None:
+        raise PermissionDenied("Debe identificarse para consultar o registrar solicitudes.")
+
+    subordinados = set(
+        Trabajador.objects.filter(jefe_directo_id=perfil.trabajador_id).values_list("pk", flat=True)
+    )
+    permitidos = {perfil.trabajador_id} | subordinados
+    pedido = _entero_query(params.get("trabajador_id"), "trabajador_id")
+    if pedido is not None:
+        if pedido not in permitidos:
+            raise PermissionDenied(
+                "Solo RR.HH. o el jefe directo pueden consultar solicitudes de otro trabajador."
+            )
+        return queryset.filter(trabajador_id=pedido)
+    return queryset.filter(trabajador_id__in=permitidos)
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Listar solicitudes de permiso, vacaciones o licencias",
+        parameters=[
+            OpenApiParameter("trabajador_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("estado", str, OpenApiParameter.QUERY, required=False),
+        ],
+        tags=["Permisos"],
+    ),
+    retrieve=extend_schema(summary="Detalle de una solicitud de permiso", tags=["Permisos"]),
+    create=extend_schema(
+        summary="Registrar solicitud de permiso (inicia pendiente)",
+        description=(
+            "Crea una solicitud en estado `PEN` (CA-03). Exige `sustento_ref` cuando el tipo de "
+            "permiso lo requiere (`400`, CA-05)."
+        ),
+        tags=["Permisos"],
+    ),
+)
+class SolicitudPermisoViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Solicitudes de permiso y flujo de aprobación (HU-06). Endpoint: /api/asistencia/solicitudes-permiso/."""
+
+    serializer_class = SolicitudPermisoSerializer
+    queryset = SolicitudPermiso.objects.select_related("tipo_permiso").all()
+    pagination_class = None
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        perfil = obtener_perfil(self.request)
+        if self.action == "list":
+            queryset = _filtrar_por_visibilidad_jerarquica(
+                queryset, perfil, self.request.query_params
+            )
+            estado = (self.request.query_params.get("estado") or "").strip().upper()
+            if estado:
+                if estado not in ("PEN", "APR", "REC", "ANU"):
+                    raise ValidationError({"estado": ["Valor inválido. Use PEN, APR, REC o ANU."]})
+                queryset = queryset.filter(estado=estado)
+        return queryset
+
+    def get_object(self):
+        obj = super().get_object()
+        if self.action == "retrieve":
+            perfil = obtener_perfil(self.request)
+            if not perfil.es_rrhh:
+                if perfil.trabajador_id is None:
+                    raise PermissionDenied("Debe identificarse para consultar esta solicitud.")
+                trab = Trabajador.objects.filter(pk=obj.trabajador_id).first()
+                es_jefe = trab is not None and trab.jefe_directo_id == perfil.trabajador_id
+                if perfil.trabajador_id != obj.trabajador_id and not es_jefe:
+                    raise PermissionDenied("No tiene permiso para ver la solicitud de otro trabajador.")
+        return obj
+
+    def get_serializer_context(self):
+        contexto = super().get_serializer_context()
+        perfil = obtener_perfil(self.request)
+        if perfil.empresa_id is not None:
+            contexto["empresa_id"] = perfil.empresa_id
+        return contexto
+
+    def perform_create(self, serializer):
+        perfil = obtener_perfil(self.request)
+        if not perfil.identificado:
+            raise PermissionDenied("Debe identificarse para registrar una solicitud de permiso.")
+        trabajador_solicitado = serializer.validated_data.get("trabajador_id")
+        if not perfil.es_rrhh and perfil.trabajador_id != trabajador_solicitado:
+            raise PermissionDenied(
+                "Un trabajador solo puede registrar solicitudes para sí mismo."
+            )
+        serializer.save(actor=obtener_actor(self.request))
+
+    @extend_schema(
+        summary="Aprobar solicitud de permiso (RR.HH. o jefe directo)",
+        request=ResolucionFlujoSerializer,
+        tags=["Permisos"],
+    )
+    @action(detail=True, methods=["post"], url_path="aprobar")
+    def aprobar(self, request, pk=None):
+        solicitud = self.get_object()
+        entrada = ResolucionFlujoSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        actualizada = servicio_correcciones.aprobar_solicitud_permiso(
+            solicitud,
+            perfil=obtener_perfil(request),
+            actor=obtener_actor(request),
+            observacion=entrada.validated_data.get("observacion"),
+        )
+        return Response(self.get_serializer(actualizada).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Rechazar solicitud de permiso (RR.HH. o jefe directo)",
+        request=ResolucionFlujoSerializer,
+        tags=["Permisos"],
+    )
+    @action(detail=True, methods=["post"], url_path="rechazar")
+    def rechazar(self, request, pk=None):
+        solicitud = self.get_object()
+        entrada = ResolucionFlujoSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        actualizada = servicio_correcciones.rechazar_solicitud_permiso(
+            solicitud,
+            perfil=obtener_perfil(request),
+            actor=obtener_actor(request),
+            observacion=entrada.validated_data.get("observacion"),
+        )
+        return Response(self.get_serializer(actualizada).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Anular solicitud de permiso pendiente",
+        request=ResolucionFlujoSerializer,
+        tags=["Permisos"],
+    )
+    @action(detail=True, methods=["post"], url_path="anular")
+    def anular(self, request, pk=None):
+        solicitud = self.get_object()
+        entrada = ResolucionFlujoSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        actualizada = servicio_correcciones.anular_solicitud_permiso(
+            solicitud,
+            perfil=obtener_perfil(request),
+            actor=obtener_actor(request),
+            observacion=entrada.validated_data.get("observacion"),
+        )
+        return Response(self.get_serializer(actualizada).data, status=status.HTTP_200_OK)
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Listar registros de horas extra",
+        parameters=[
+            OpenApiParameter("trabajador_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("estado", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("desde", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("hasta", str, OpenApiParameter.QUERY, required=False),
+        ],
+        tags=["Horas Extra"],
+    ),
+    retrieve=extend_schema(summary="Detalle de un registro de horas extra", tags=["Horas Extra"]),
+    create=extend_schema(
+        summary="Registrar solicitud de horas extra (1 a 1440 minutos)",
+        description="Inicia en `PEN`; solo cuando pasa a `APR` se suma a `asistencia_diaria.minutos_extra` (CA-08, CA-09).",
+        tags=["Horas Extra"],
+    ),
+)
+class HoraExtraViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Solicitudes y aprobación de horas extra (HU-06). Endpoint: /api/asistencia/horas-extra/."""
+
+    serializer_class = HoraExtraSerializer
+    queryset = HoraExtra.objects.all()
+    pagination_class = None
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        perfil = obtener_perfil(self.request)
+        if self.action == "list":
+            queryset = _filtrar_por_visibilidad_jerarquica(
+                queryset, perfil, self.request.query_params
+            )
+            estado = (self.request.query_params.get("estado") or "").strip().upper()
+            if estado:
+                if estado not in ("PEN", "APR", "REC", "ANU"):
+                    raise ValidationError({"estado": ["Valor inválido. Use PEN, APR, REC o ANU."]})
+                queryset = queryset.filter(estado=estado)
+            desde = _fecha_query(self.request.query_params.get("desde"), "desde")
+            hasta = _fecha_query(self.request.query_params.get("hasta"), "hasta")
+            if desde is not None:
+                queryset = queryset.filter(fecha__gte=desde)
+            if hasta is not None:
+                queryset = queryset.filter(fecha__lte=hasta)
+        return queryset
+
+    def get_object(self):
+        obj = super().get_object()
+        if self.action == "retrieve":
+            perfil = obtener_perfil(self.request)
+            if not perfil.es_rrhh:
+                if perfil.trabajador_id is None:
+                    raise PermissionDenied("Debe identificarse para consultar horas extra.")
+                trab = Trabajador.objects.filter(pk=obj.trabajador_id).first()
+                es_jefe = trab is not None and trab.jefe_directo_id == perfil.trabajador_id
+                if perfil.trabajador_id != obj.trabajador_id and not es_jefe:
+                    raise PermissionDenied("No tiene permiso para ver horas extra de otro trabajador.")
+        return obj
+
+    def get_serializer_context(self):
+        contexto = super().get_serializer_context()
+        perfil = obtener_perfil(self.request)
+        if perfil.empresa_id is not None:
+            contexto["empresa_id"] = perfil.empresa_id
+        return contexto
+
+    def perform_create(self, serializer):
+        perfil = obtener_perfil(self.request)
+        if not perfil.identificado:
+            raise PermissionDenied("Debe identificarse para registrar horas extra.")
+        trabajador_solicitado = serializer.validated_data.get("trabajador_id")
+        if not perfil.es_rrhh:
+            trab = Trabajador.objects.filter(pk=trabajador_solicitado).first()
+            es_jefe = trab is not None and trab.jefe_directo_id == perfil.trabajador_id
+            if perfil.trabajador_id != trabajador_solicitado and not es_jefe:
+                raise PermissionDenied("Solo puede registrar horas extra propias o de su equipo.")
+        serializer.save(actor=obtener_actor(self.request))
+
+    @extend_schema(summary="Aprobar horas extra (RR.HH. o jefe directo)", tags=["Horas Extra"])
+    @action(detail=True, methods=["post"], url_path="aprobar")
+    def aprobar(self, request, pk=None):
+        registro = self.get_object()
+        actualizado = servicio_correcciones.aprobar_hora_extra(
+            registro,
+            perfil=obtener_perfil(request),
+            actor=obtener_actor(request),
+        )
+        return Response(self.get_serializer(actualizado).data, status=status.HTTP_200_OK)
+
+    @extend_schema(summary="Rechazar horas extra (RR.HH. o jefe directo)", tags=["Horas Extra"])
+    @action(detail=True, methods=["post"], url_path="rechazar")
+    def rechazar(self, request, pk=None):
+        registro = self.get_object()
+        actualizado = servicio_correcciones.rechazar_hora_extra(
+            registro,
+            perfil=obtener_perfil(request),
+            actor=obtener_actor(request),
+        )
+        return Response(self.get_serializer(actualizado).data, status=status.HTTP_200_OK)
+
+    @extend_schema(summary="Anular horas extra pendientes", tags=["Horas Extra"])
+    @action(detail=True, methods=["post"], url_path="anular")
+    def anular(self, request, pk=None):
+        registro = self.get_object()
+        actualizado = servicio_correcciones.anular_hora_extra(
+            registro,
+            perfil=obtener_perfil(request),
+            actor=obtener_actor(request),
+        )
+        return Response(self.get_serializer(actualizado).data, status=status.HTTP_200_OK)

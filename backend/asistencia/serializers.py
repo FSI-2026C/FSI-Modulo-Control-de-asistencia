@@ -16,14 +16,18 @@ from asistencia.models import (
     Dispositivo,
     Estado,
     Feriado,
+    HoraExtra,
     Marcacion,
     PeriodoAsistencia,
     SiNo,
+    SolicitudPermiso,
     TipoDispositivo,
+    TipoPermiso,
     Turno,
     TurnoDia,
 )
 from asistencia.services import consolidacion as servicio_consolidacion
+from asistencia.services import correcciones as servicio_correcciones
 from asistencia.services import horarios as servicio_horarios
 from asistencia.services import marcaciones as servicio_marcaciones
 from asistencia.services import turnos as servicio_turnos
@@ -829,4 +833,249 @@ class CalculoAsistenciaSerializer(serializers.Serializer):
                 {"desde": ["«desde» no puede ser posterior a «hasta»."]}
             )
         return datos
+
+
+# ======================================================================
+# HU-06 · Marcación manual, solicitudes de permiso y horas extra
+# ======================================================================
+class MarcacionManualSerializer(serializers.Serializer):
+    """Entrada de `POST /api/asistencia/marcaciones/manual/` (CA-01 y CA-02 de HU-06)."""
+
+    trabajador = serializers.IntegerField(min_value=1)
+    tipo_marcacion = serializers.CharField(max_length=3)
+    fecha_hora = serializers.DateTimeField()
+    motivo = serializers.CharField(
+        max_length=Marcacion.OBSERVACION_MAX,
+        validators=[validar_texto_libre],
+        help_text="Motivo obligatorio de la marcación manual (máx. 200, sin | / \\).",
+    )
+    dispositivo = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            copia = dict(data)
+            if "trabajador" not in copia and "trabajador_id" in copia:
+                copia["trabajador"] = copia["trabajador_id"]
+            if "motivo" not in copia and "observacion" in copia:
+                copia["motivo"] = copia["observacion"]
+            data = copia
+        return super().to_internal_value(data)
+
+    def validate_motivo(self, valor: str) -> str:
+        valor = (valor or "").strip()
+        if not valor:
+            raise serializers.ValidationError("El motivo es obligatorio para registrar una marcación manual.")
+        return valor
+
+
+class TipoPermisoSerializer(serializers.ModelSerializer):
+    """Catálogo de tipos de permiso (`E5Z_TIPO_PERMISO`)."""
+
+    class Meta:
+        model = TipoPermiso
+        fields = ["codigo", "descripcion", "con_goce", "requiere_sustento", "estado_resultante", "estado"]
+        read_only_fields = fields
+
+
+class SolicitudPermisoSerializer(serializers.ModelSerializer):
+    """Contrato de `/api/asistencia/solicitudes-permiso/` (CA-03 a CA-07 de HU-06)."""
+
+    trabajador = serializers.IntegerField(source="trabajador_id", min_value=1)
+    trabajador_nombre = serializers.SerializerMethodField(read_only=True)
+    tipo_permiso = serializers.CharField(max_length=3)
+    tipo_permiso_descripcion = serializers.CharField(source="tipo_permiso.descripcion", read_only=True)
+    requiere_sustento = serializers.CharField(source="tipo_permiso.requiere_sustento", read_only=True)
+    estado_resultante = serializers.CharField(source="tipo_permiso.estado_resultante_id", read_only=True)
+    motivo = serializers.CharField(
+        max_length=SolicitudPermiso.MOTIVO_MAX,
+        validators=[validar_texto_libre],
+    )
+    sustento_ref = serializers.CharField(
+        max_length=SolicitudPermiso.SUSTENTO_MAX,
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        validators=[validar_texto_libre],
+    )
+
+    class Meta:
+        model = SolicitudPermiso
+        fields = [
+            "id",
+            "empresa_id",
+            "trabajador",
+            "trabajador_nombre",
+            "tipo_permiso",
+            "tipo_permiso_descripcion",
+            "requiere_sustento",
+            "estado_resultante",
+            "fecha_inicio",
+            "fecha_fin",
+            "motivo",
+            "sustento_ref",
+            "estado",
+            "resuelto_por",
+            "resuelto_en",
+            "observacion_resolucion",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        read_only_fields = [
+            "id",
+            "empresa_id",
+            "trabajador_nombre",
+            "tipo_permiso_descripcion",
+            "requiere_sustento",
+            "estado_resultante",
+            "estado",
+            "resuelto_por",
+            "resuelto_en",
+            "observacion_resolucion",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            copia = dict(data)
+            if "trabajador" not in copia and "trabajador_id" in copia:
+                copia["trabajador"] = copia["trabajador_id"]
+            if "sustento_ref" not in copia and "sustento" in copia:
+                copia["sustento_ref"] = copia["sustento"]
+            data = copia
+        return super().to_internal_value(data)
+
+    def validate_motivo(self, valor: str) -> str:
+        valor = (valor or "").strip()
+        if not valor:
+            raise serializers.ValidationError("El motivo del permiso es obligatorio.")
+        return valor
+
+    def create(self, validated_data: dict) -> SolicitudPermiso:
+        return servicio_correcciones.crear_solicitud_permiso(
+            trabajador_id=validated_data["trabajador_id"],
+            tipo_codigo=validated_data["tipo_permiso"],
+            fecha_inicio=validated_data["fecha_inicio"],
+            fecha_fin=validated_data["fecha_fin"],
+            motivo=validated_data["motivo"],
+            sustento_ref=validated_data.get("sustento_ref"),
+            actor=validated_data.get("actor", "sistema"),
+            empresa_sesion=self.context.get("empresa_id"),
+        )
+
+    def to_representation(self, instance: SolicitudPermiso) -> dict:
+        datos = super().to_representation(instance)
+        datos["tipo_permiso"] = instance.tipo_permiso_id
+        return datos
+
+    def get_trabajador_nombre(self, obj: SolicitudPermiso) -> str | None:
+        nombres = self.context.get("nombres_trabajadores")
+        if nombres is not None:
+            return nombres.get(obj.trabajador_id)
+        trab = Trabajador.objects.filter(pk=obj.trabajador_id).only("apellidos_nombres").first()
+        return trab.apellidos_nombres if trab else None
+
+
+class ResolucionFlujoSerializer(serializers.Serializer):
+    """Comentario opcional de aprobación, rechazo o anulación."""
+
+    observacion = serializers.CharField(
+        max_length=SolicitudPermiso.OBSERVACION_RES_MAX,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        validators=[validar_texto_libre],
+    )
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            copia = dict(data)
+            if "observacion" not in copia:
+                if "observacion_resolucion" in copia:
+                    copia["observacion"] = copia["observacion_resolucion"]
+                elif "motivo" in copia:
+                    copia["observacion"] = copia["motivo"]
+            data = copia
+        return super().to_internal_value(data)
+
+
+class HoraExtraSerializer(serializers.ModelSerializer):
+    """Contrato de `/api/asistencia/horas-extra/` (CA-08 y CA-09 de HU-06)."""
+
+    trabajador = serializers.IntegerField(source="trabajador_id", min_value=1)
+    trabajador_nombre = serializers.SerializerMethodField(read_only=True)
+    minutos = serializers.IntegerField(
+        min_value=HoraExtra.MINUTOS_MIN,
+        max_value=HoraExtra.MINUTOS_MAX,
+        help_text="Minutos adicionales trabajados (entre 1 y 1440).",
+    )
+    motivo = serializers.CharField(
+        max_length=HoraExtra.MOTIVO_MAX,
+        validators=[validar_texto_libre],
+    )
+
+    class Meta:
+        model = HoraExtra
+        fields = [
+            "id",
+            "empresa_id",
+            "trabajador",
+            "trabajador_nombre",
+            "fecha",
+            "minutos",
+            "motivo",
+            "estado",
+            "resuelto_por",
+            "resuelto_en",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        read_only_fields = [
+            "id",
+            "empresa_id",
+            "trabajador_nombre",
+            "estado",
+            "resuelto_por",
+            "resuelto_en",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "trabajador" not in data and "trabajador_id" in data:
+            copia = dict(data)
+            copia["trabajador"] = copia["trabajador_id"]
+            data = copia
+        return super().to_internal_value(data)
+
+    def validate_motivo(self, valor: str) -> str:
+        valor = (valor or "").strip()
+        if not valor:
+            raise serializers.ValidationError("El motivo de las horas extra es obligatorio.")
+        return valor
+
+    def create(self, validated_data: dict) -> HoraExtra:
+        return servicio_correcciones.crear_hora_extra(
+            trabajador_id=validated_data["trabajador_id"],
+            fecha=validated_data["fecha"],
+            minutos=validated_data["minutos"],
+            motivo=validated_data["motivo"],
+            actor=validated_data.get("actor", "sistema"),
+            empresa_sesion=self.context.get("empresa_id"),
+        )
+
+    def get_trabajador_nombre(self, obj: HoraExtra) -> str | None:
+        nombres = self.context.get("nombres_trabajadores")
+        if nombres is not None:
+            return nombres.get(obj.trabajador_id)
+        trab = Trabajador.objects.filter(pk=obj.trabajador_id).only("apellidos_nombres").first()
+        return trab.apellidos_nombres if trab else None
 

@@ -7,8 +7,11 @@ from asistencia.views import (
     BitacoraViewSet,
     DispositivoViewSet,
     FeriadoViewSet,
+    HoraExtraViewSet,
     MarcacionViewSet,
     PeriodoAsistenciaViewSet,
+    SolicitudPermisoViewSet,
+    TipoPermisoViewSet,
     TrabajadorViewSet,
     TurnoViewSet,
 )
@@ -25,5 +28,8 @@ router.register("asignaciones-turno", AsignacionTurnoViewSet, basename="asignaci
 router.register("feriados", FeriadoViewSet, basename="feriado")
 router.register("periodos", PeriodoAsistenciaViewSet, basename="periodo")
 router.register("asistencia-diaria", AsistenciaDiariaViewSet, basename="asistencia-diaria")
+router.register("tipos-permiso", TipoPermisoViewSet, basename="tipo-permiso")
+router.register("solicitudes-permiso", SolicitudPermisoViewSet, basename="solicitud-permiso")
+router.register("horas-extra", HoraExtraViewSet, basename="hora-extra")
 
 urlpatterns = router.urls
