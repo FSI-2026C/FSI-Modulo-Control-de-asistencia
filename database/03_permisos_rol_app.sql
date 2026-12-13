@@ -12,13 +12,10 @@
 -- (las migraciones se siguen aplicando con el usuario dueño `asistencia`).
 -- =====================================================================
 
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'asistencia_app') THEN
-        EXECUTE format('CREATE ROLE asistencia_app LOGIN PASSWORD %L', :'clave_app');
-    END IF;
-END
-$$;
+-- psql no interpola variables (:'clave_app') dentro de bloques DO $$; se genera la sentencia y se ejecuta con \gexec.
+SELECT format('CREATE ROLE asistencia_app LOGIN PASSWORD %L', :'clave_app')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'asistencia_app')
+\gexec
 
 GRANT CONNECT ON DATABASE asistencia_db TO asistencia_app;
 GRANT USAGE ON SCHEMA asistencia, public TO asistencia_app;
