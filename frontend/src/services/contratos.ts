@@ -2,6 +2,15 @@ import type { Pagina, PerfilSesion, Trabajador } from '@/types/comun'
 import type { DatosDispositivo, Dispositivo, Sede } from '@/types/dispositivos'
 import type { ConsultaMarcaciones, Marcacion, NuevaMarcacion } from '@/types/marcaciones'
 import type { DatosTurno, FiltroEstadoTurno, Turno } from '@/types/turnos'
+import type {
+  AccionFlujo,
+  DatosHoraExtra,
+  DatosMarcacionManual,
+  DatosSolicitudPermiso,
+  HoraExtra,
+  SolicitudPermiso,
+  TipoPermiso,
+} from '@/types/correcciones'
 
 /**
  * Contratos que usan las pantallas. Hay dos implementaciones intercambiables:
@@ -49,10 +58,22 @@ export interface SesionServicio {
   obtenerPerfil(senal?: AbortSignal): Promise<PerfilSesion>
 }
 
+export interface CorreccionesServicio {
+  listarTiposPermiso(senal?: AbortSignal): Promise<TipoPermiso[]>
+  listarSolicitudes(senal?: AbortSignal): Promise<SolicitudPermiso[]>
+  crearSolicitud(datos: DatosSolicitudPermiso): Promise<SolicitudPermiso>
+  resolverSolicitud(id: number, accion: AccionFlujo, observacion?: string): Promise<SolicitudPermiso>
+  listarHorasExtra(senal?: AbortSignal): Promise<HoraExtra[]>
+  crearHoraExtra(datos: DatosHoraExtra): Promise<HoraExtra>
+  resolverHoraExtra(id: number, accion: AccionFlujo): Promise<HoraExtra>
+  registrarMarcacionManual(datos: DatosMarcacionManual): Promise<unknown>
+}
+
 export interface Servicios {
   turnos: TurnosServicio
   marcaciones: MarcacionesServicio
   dispositivos: DispositivosServicio
   trabajadores: TrabajadoresServicio
   sesion: SesionServicio
+  correcciones: CorreccionesServicio
 }

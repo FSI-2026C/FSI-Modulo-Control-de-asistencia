@@ -1,11 +1,13 @@
 import { entorno, type ModoApi } from '@/config/entorno'
 import type { Servicios } from './contratos'
 import { dispositivosApi } from './api/dispositivosApi'
+import { correccionesApi } from './api/correccionesApi'
 import { marcacionesApi } from './api/marcacionesApi'
 import { sesionApi } from './api/sesionApi'
 import { trabajadoresApi } from './api/trabajadoresApi'
 import { turnosApi } from './api/turnosApi'
 import { dispositivosDemo } from './demo/dispositivosDemo'
+import { correccionesDemo } from './demo/correccionesDemo'
 import { marcacionesDemo } from './demo/marcacionesDemo'
 import { sesionDemo } from './demo/sesionDemo'
 import { trabajadoresDemo } from './demo/trabajadoresDemo'
@@ -23,6 +25,7 @@ export function crearServicios(modo: ModoApi): Servicios {
       dispositivos: dispositivosApi,
       trabajadores: trabajadoresApi,
       sesion: sesionApi,
+      correcciones: correccionesApi,
     }
   }
   return {
@@ -31,6 +34,7 @@ export function crearServicios(modo: ModoApi): Servicios {
     dispositivos: dispositivosDemo,
     trabajadores: trabajadoresDemo,
     sesion: sesionDemo,
+    correcciones: correccionesDemo,
   }
 }
 

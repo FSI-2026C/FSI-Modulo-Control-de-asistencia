@@ -2,7 +2,7 @@
 
 Interfaz web del módulo de control de asistencia de trabajadores (proyecto de Sistemas de Información). Cubre tres pantallas: **Turnos**, **Marcar** y **Consulta**.
 
-> **Estado de la integración:** `main` contiene la API de Turnos. Se verificó el flujo de Turnos contra Django y PostgreSQL en un entorno local de prueba; consulta [`docs/VERIFICACION_TURNOS_API.md`](docs/VERIFICACION_TURNOS_API.md). Marcaciones, trabajadores y sesión siguen pendientes. La aplicación arranca por defecto en **modo demostración** (datos simulados, con un aviso permanente). Consulta [`docs/CONTRATOS_PENDIENTES.md`](docs/CONTRATOS_PENDIENTES.md) para los límites del modo API.
+> **Estado de la integración:** `main` contiene las APIs de Turnos, marcaciones, trabajadores y la identidad provisional de pruebas. La identidad real depende de que Arquitectura defina el inicio de sesión. La aplicación arranca por defecto en **modo demostración** (datos simulados, con un aviso permanente). Consulta [`docs/CONTRATOS_PENDIENTES.md`](docs/CONTRATOS_PENDIENTES.md) para los límites del modo API.
 
 ## Requisitos
 
@@ -37,6 +37,19 @@ No se usa ninguna librería de componentes ni de formularios: los componentes de
 | Aviso en pantalla | Banner «Modo demostración» siempre visible | Ninguno |
 
 Todas las variables están explicadas en [`.env.example`](.env.example). **No guardes claves ni contraseñas en variables `VITE_*`**: quedan visibles en el navegador.
+
+### Identidad provisional para probar la API
+
+Mientras no exista inicio de sesión, la API identifica la sesión con variables locales. Para que **Consulta** envíe `X-Trabajador`, copia `.env.example` como `.env.local`, cambia `VITE_API_MODE=api` y coloca un ID de trabajador que exista en los datos del backend:
+
+```dotenv
+VITE_API_MODE=api
+VITE_PRUEBA_TRABAJADOR_ID=<id de un trabajador existente>
+VITE_PRUEBA_EMPRESA_ID=<id de su empresa>
+VITE_PRUEBA_ES_RRHH=false
+```
+
+Para probar como RR. HH., usa `VITE_PRUEBA_ES_RRHH=true`; así se envía `X-Perfil: RRHH`. Sin `VITE_PRUEBA_TRABAJADOR_ID`, la sesión no puede identificar al trabajador y no se envía `X-Trabajador`. Reinicia `npm run dev` después de editar `.env.local`. Estas cabeceras son solo para pruebas locales, no reemplazan autenticación real.
 
 ### Herramientas de demostración
 En modo demostración, el botón **Herramientas de demostración** (en el banner) permite evaluar situaciones difíciles de provocar:
