@@ -16,7 +16,9 @@ EMPRESA = 1
 
 @pytest.fixture
 def api():
-    return APIClient()
+    cliente = APIClient()
+    cliente.credentials(HTTP_X_EMPRESA_ID="1")
+    return cliente
 
 
 def crear_trabajador(**extra) -> Trabajador:

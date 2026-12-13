@@ -1,0 +1,4 @@
+import type { Dispositivo } from '@/types/comun'
+import type { DispositivosServicio } from '../contratos'
+let lista:Dispositivo[]=[{id:1,empresaId:1,establecimientoId:1,tipo:'WEB',codigo:'WEB-01',nombre:'Portal web',estado:'A'},{id:2,empresaId:1,establecimientoId:1,tipo:'MOV',codigo:'MOV-01',nombre:'Aplicación móvil',estado:'A'},{id:3,empresaId:1,establecimientoId:1,tipo:'QRC',codigo:'QR-01',nombre:'Lector QR',estado:'A'}]
+export const dispositivosDemo:DispositivosServicio={async listar(){return lista.map(x=>({...x}))},async crear(d){const n={...d,id:Math.max(0,...lista.map(x=>x.id))+1,estado:'A' as const};lista.push(n);return n},async actualizar(id,d){const i=lista.findIndex(x=>x.id===id);if(i<0)throw new Error('Punto de marcación no encontrado.');lista[i]={...lista[i],...d};return {...lista[i]}},async darDeBaja(id){lista=lista.map(x=>x.id===id?{...x,estado:'I'}:x)}}

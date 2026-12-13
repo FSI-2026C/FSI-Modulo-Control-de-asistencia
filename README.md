@@ -127,3 +127,16 @@ python manage.py cargar_datos_prueba        # equivalente SQL: database/02_datos
 cd backend
 pytest            # requiere PostgreSQL levantado (docker compose up -d)
 ```
+
+## HU-04 a HU-07 · Integraciones simuladas y administración
+
+- `GET /api/asistencia/trabajadores/` lista trabajadores activos de la empresa identificada por `X-Empresa-ID`.
+- `/api/asistencia/dispositivos/` permite a RR. HH. listar, crear, editar y dar de baja lógicamente puntos de marcación. Requiere `X-Perfil: RRHH` (o usuario Django `is_staff`) y `X-Empresa-ID`.
+- `/api/asistencia/bitacora-cambios/` es de solo lectura. La escritura se realiza mediante `asistencia.services.auditoria.registrar_cambio`; la base de datos rechaza UPDATE y DELETE.
+- `core/datos_simulados.py` concentra sedes, centros de costo, trabajadores, roles y jerarquía provisional. Se reemplaza al integrar Personal/Organización.
+- `python manage.py cargar_mes_simulado --empresa 1 --anio 2026 --mes 11` genera un mes demostrativo idempotente con estados PRE, TAR, FAL, FER y DES, y turnos diurno/nocturno.
+- El contrato de Planillas/Contabilidad y el Excel de ejemplo están en `docs/planillas/`; ambos están marcados **SIMULADO**, pendientes de revisión de los módulos consumidores.
+
+**Identidad multiempresa provisional:** hasta integrar autenticación, el backend usa `X-Empresa-ID` como contexto de empresa para Turnos, Trabajadores, Dispositivos y Bitácora. En producción este valor debe ser derivado del usuario autenticado en el servidor; no debe confiarse en un encabezado que el cliente pueda modificar.
+
+Para modo API en frontend, configura `VITE_API_MODE=api`, `VITE_PRUEBA_EMPRESA_ID=1`, `VITE_PRUEBA_ES_RRHH=true`, `VITE_PRUEBA_TRABAJADOR_ID=1` y `VITE_CODIGO_DISPOSITIVO_WEB=WEB-01` en `.env.local`.

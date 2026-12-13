@@ -7,19 +7,14 @@ migración 0002. Equivalente en SQL: database/02_datos_prueba.sql.
 
 Uso:  python manage.py cargar_datos_prueba [--empresa 1]
 """
-from datetime import date
 
 from django.core.management.base import BaseCommand
 
 from asistencia.models import Dispositivo, Estado, TipoDispositivo
-from core.models import Establecimiento, Trabajador
+from core.models import CentroCosto, Establecimiento, Trabajador
+from core.datos_simulados import SEDES, CENTROS_COSTO, TRABAJADORES as TRABAJADORES_SIMULADOS
 
 ACTOR = "datos_prueba"
-
-TRABAJADORES = [
-    ("T0001", "1", "12345678", "QUISPE MAMANI, ANA", date(2024, 1, 2)),
-    ("T0002", "1", "87654321", "ROJAS PAZ, LUIS", date(2025, 3, 1)),
-]
 
 DISPOSITIVOS = [
     ("WEB-01", TipoDispositivo.WEB, "Portal web de asistencia"),
@@ -37,23 +32,25 @@ class Command(BaseCommand):
     def handle(self, *args, **opciones):
         empresa_id = opciones["empresa"]
 
-        sede, _ = Establecimiento.objects.get_or_create(
-            codigo_anexo="0000", defaults={"nombre": "Sede principal", "direccion": "Arequipa"}
-        )
+        sedes = {}
+        for datos_sede in SEDES:
+            sedes[datos_sede["codigo_anexo"]], _ = Establecimiento.objects.get_or_create(codigo_anexo=datos_sede["codigo_anexo"], defaults={"nombre": datos_sede["nombre"], "direccion": datos_sede["direccion"]})
+        sede = next(iter(sedes.values()))
+        centros = {}
+        for datos_centro in CENTROS_COSTO:
+            centros[datos_centro["codigo"]], _ = CentroCosto.objects.get_or_create(codigo=datos_centro["codigo"], defaults={"descripcion": datos_centro["descripcion"]})
+        centro = next(iter(centros.values()))
 
-        for codigo, tipo_doc, numero, nombres, ingreso in TRABAJADORES:
+        for datos in TRABAJADORES_SIMULADOS:
             trabajador, creado = Trabajador.objects.get_or_create(
-                empresa_id=empresa_id,
-                tipo_documento=tipo_doc,
-                numero_documento=numero,
-                defaults={
-                    "codigo": codigo,
-                    "apellidos_nombres": nombres,
-                    "fecha_ingreso": ingreso,
-                    "establecimiento": sede,
-                },
+                empresa_id=empresa_id, tipo_documento=datos["tipo_documento"], numero_documento=datos["numero_documento"],
+                defaults={"codigo": datos["codigo"], "apellidos_nombres": datos["apellidos_nombres"], "fecha_ingreso": datos["fecha_ingreso"], "establecimiento": sede, "centro_costo": centro, "rol": datos["rol"]},
             )
-            self._informar("trabajador", f"{trabajador.pk} · {nombres}", creado)
+            if datos["jefe_codigo"]:
+                jefe = Trabajador.objects.filter(empresa_id=empresa_id, codigo=datos["jefe_codigo"]).first()
+                if jefe and trabajador.jefe_directo_id != jefe.id:
+                    trabajador.jefe_directo = jefe; trabajador.save(update_fields=["jefe_directo"])
+            self._informar("trabajador", f"{trabajador.pk} · {trabajador.apellidos_nombres}", creado)
 
         for codigo, tipo, nombre in DISPOSITIVOS:
             dispositivo, creado = Dispositivo.objects.get_or_create(

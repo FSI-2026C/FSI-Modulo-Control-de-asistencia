@@ -10,21 +10,19 @@ const RUTA = '/marcaciones/'
 
 export const marcacionesApi: MarcacionesServicio = {
   async registrar(trabajadorId, datos) {
-    if (!entorno.codigoDispositivoWeb) {
-      throw new ErrorContratoPendiente(
-        'Falta el código del dispositivo web. Backend debe indicar cuál es y se configura en VITE_CODIGO_DISPOSITIVO_WEB (ver .env.example).',
-      )
-    }
+    const codigo = datos.codigoDispositivo || (datos.metodo === 'MOV' ? 'MOV-01' : datos.metodo === 'QRC' ? 'QR-01' : entorno.codigoDispositivoWeb)
+    if (!codigo) throw new ErrorContratoPendiente('Falta VITE_CODIGO_DISPOSITIVO_WEB para registrar desde web.')
 
     // Contrato mínimo de HU-02: trabajador, tipo de marcación y código de dispositivo.
     // No se envía fecha_hora: la fija el servidor y el cliente no puede influir en ella (CA-02).
     const cuerpo: MarcacionCrearDto = {
       trabajador: trabajadorId,
       tipo_marcacion: datos.tipo,
-      dispositivo: entorno.codigoDispositivoWeb,
+      dispositivo: codigo,
     }
     const observacion = datos.observacion?.trim()
     if (observacion) cuerpo.observacion = observacion
+    if (datos.latitud !== undefined) Object.assign(cuerpo, { latitud: datos.latitud, longitud: datos.longitud })
 
     return aMarcacion(await solicitar<MarcacionDto>(RUTA, { metodo: 'POST', cuerpo }))
   },

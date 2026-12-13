@@ -53,11 +53,21 @@ def obtener_perfil(request) -> Perfil:
         es_rrhh = True
 
     trabajador_id = _entero(request.headers.get("X-Trabajador"))
-    empresa_id = _entero(request.headers.get("X-Empresa"))
-    if empresa_id is None and trabajador_id is not None:
-        empresa_id = (
+    empresa_usuaria = getattr(getattr(request, "user", None), "empresa_id", None)
+    empresa_id = (
+        _entero(request.headers.get("X-Empresa"))
+        or _entero(request.headers.get("X-Empresa-ID"))
+        or (_entero(str(empresa_usuaria)) if empresa_usuaria is not None else None)
+    )
+    if trabajador_id is not None:
+        fila = (
             Trabajador.objects.filter(pk=trabajador_id)
-            .values_list("empresa_id", flat=True)
+            .values_list("empresa_id", "rol")
             .first()
         )
+        if fila is not None:
+            if empresa_id is None:
+                empresa_id = fila[0]
+            if (fila[1] or "").strip().upper() == PERFIL_RRHH:
+                es_rrhh = True
     return Perfil(trabajador_id, empresa_id, es_rrhh)

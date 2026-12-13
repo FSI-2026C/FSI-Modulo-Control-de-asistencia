@@ -48,6 +48,9 @@ export async function solicitar<T>(ruta: string, opciones: OpcionesSolicitud = {
 
   const encabezados: Record<string, string> = {
     Accept: 'application/json',
+    ...(entorno.empresaPruebaId ? { 'X-Empresa-ID': String(entorno.empresaPruebaId) } : {}),
+    ...(entorno.perfilPrueba.trabajadorId ? { 'X-Trabajador': String(entorno.perfilPrueba.trabajadorId) } : {}),
+    ...(entorno.perfilPrueba.esRrhh ? { 'X-Perfil': 'RRHH' } : {}),
     ...encabezadosDeAutenticacion(),
   }
   if (cuerpo !== undefined) encabezados['Content-Type'] = 'application/json'
