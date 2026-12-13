@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from .models import (
+    BitacoraCambio,
     Dispositivo,
     EstadoAsistencia,
     Marcacion,
@@ -114,6 +115,26 @@ class MarcacionAdmin(admin.ModelAdmin):
     search_fields = ("trabajador_id", "observacion")
     date_hierarchy = "fecha_hora"
     ordering = ("-fecha_hora",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(BitacoraCambio)
+class BitacoraCambioAdmin(admin.ModelAdmin):
+    """Solo lectura: la bitácora solo se inserta (desde los servicios) y se lee."""
+
+    list_display = ("id", "empresa_id", "entidad", "entidad_id", "accion", "creado_por", "creado_en")
+    list_filter = ("entidad", "accion", "empresa_id")
+    search_fields = ("entidad_id", "creado_por")
+    date_hierarchy = "creado_en"
+    ordering = ("-creado_en",)
 
     def has_add_permission(self, request):
         return False

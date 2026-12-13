@@ -3,6 +3,7 @@ import { ErrorApi } from '../http/errores'
 import type { Marcacion } from '@/types/marcaciones'
 import { datosDemo, fijarPerfilDemo, restablecerDatosDemo, armarFalloDemo } from './estadoDemo'
 import { marcacionesDemo, TAMANO_PAGINA_DEMO } from './marcacionesDemo'
+import { dispositivosDemo } from './dispositivosDemo'
 import { turnosDemo } from './turnosDemo'
 
 /** Los servicios demo simulan la latencia con temporizadores; aquí se adelantan para no esperar. */
@@ -179,3 +180,98 @@ describe('marcacionesDemo.consultar', () => {
     expect(datosDemo().marcaciones.some((m) => m.esManual)).toBe(true)
   })
 })
+
+describe('dispositivosDemo (issue #65)', () => {
+  const nuevo = { codigo: 'QRC-03', nombre: 'Lector QR nuevo', tipo: 'QRC' as const, establecimientoId: 2 }
+
+  it('lista solo los activos por defecto y los inactivos aparte', async () => {
+    const activos = await ejecutar(dispositivosDemo.listar('A'))
+    const inactivos = await ejecutar(dispositivosDemo.listar('I'))
+    expect(activos.length).toBeGreaterThan(0)
+    expect(activos.every((d) => d.estado === 'A')).toBe(true)
+    expect(inactivos.map((d) => d.codigo)).toEqual(['QRC-02'])
+  })
+
+  it('RR. HH. crea un dispositivo activo con el nombre de la sede', async () => {
+    const creado = await ejecutar(dispositivosDemo.crear(nuevo))
+    expect(creado).toMatchObject({ estado: 'A', tipo: 'QRC', establecimientoNombre: 'Sede Cayma', tieneMarcaciones: false })
+  })
+
+  it('quien no es de RR. HH. recibe 403 al crear, editar o dar de baja', async () => {
+    fijarPerfilDemo('trabajador')
+    await expect(ejecutar(dispositivosDemo.crear(nuevo))).rejects.toMatchObject({ estado: 403 })
+    await expect(ejecutar(dispositivosDemo.actualizar(1, nuevo))).rejects.toMatchObject({ estado: 403 })
+    await expect(ejecutar(dispositivosDemo.darDeBaja(1))).rejects.toMatchObject({ estado: 403 })
+    // pero sí puede listar (la pantalla Marcar lo necesita)
+    await expect(ejecutar(dispositivosDemo.listar('A'))).resolves.toBeInstanceOf(Array)
+  })
+
+  it('el código repetido (sin distinguir mayúsculas), mal formado o con sede inexistente responde 400 por campo', async () => {
+    const repetido = await ejecutar(dispositivosDemo.crear({ ...nuevo, codigo: 'web-01' })).catch((e: unknown) => e)
+    expect((repetido as ErrorApi).estado).toBe(400)
+    expect((repetido as ErrorApi).cuerpo).toHaveProperty('codigo')
+
+    const malo = await ejecutar(dispositivosDemo.crear({ ...nuevo, codigo: 'con espacio', establecimientoId: 99 })).catch((e: unknown) => e)
+    expect((malo as ErrorApi).cuerpo).toHaveProperty('codigo')
+    expect((malo as ErrorApi).cuerpo).toHaveProperty('establecimiento_id')
+  })
+
+  it('con marcaciones registradas no cambian el código ni el tipo, pero sí el nombre', async () => {
+    const web = (await ejecutar(dispositivosDemo.listar('A'))).find((d) => d.codigo === 'WEB-01')
+    expect(web?.tieneMarcaciones).toBe(true)
+    const datos = { codigo: 'WEB-01', nombre: 'Portal web', tipo: 'WEB' as const, establecimientoId: 1 }
+
+    const codigo = await ejecutar(dispositivosDemo.actualizar(web?.id ?? 0, { ...datos, codigo: 'WEB-99' })).catch((e: unknown) => e)
+    expect((codigo as ErrorApi).cuerpo).toHaveProperty('codigo')
+    const tipo = await ejecutar(dispositivosDemo.actualizar(web?.id ?? 0, { ...datos, tipo: 'MOV' })).catch((e: unknown) => e)
+    expect((tipo as ErrorApi).cuerpo).toHaveProperty('tipo_dispositivo')
+    await expect(ejecutar(dispositivosDemo.actualizar(web?.id ?? 0, datos))).resolves.toMatchObject({ nombre: 'Portal web' })
+  })
+
+  it('la baja es lógica: el dispositivo sigue existiendo como inactivo y ya no acepta marcaciones', async () => {
+    const creado = await ejecutar(dispositivosDemo.crear(nuevo))
+    await ejecutar(dispositivosDemo.darDeBaja(creado.id))
+    expect((await ejecutar(dispositivosDemo.listar('A'))).some((d) => d.id === creado.id)).toBe(false)
+    expect((await ejecutar(dispositivosDemo.listar('I'))).some((d) => d.id === creado.id)).toBe(true)
+
+    const error = await ejecutar(marcacionesDemo.registrar(1, { tipo: 'ENT', dispositivo: 'QRC-03' })).catch((e: unknown) => e)
+    expect((error as ErrorApi).cuerpo).toHaveProperty('dispositivo')
+  })
+
+  it('lista las sedes para el formulario', async () => {
+    expect((await ejecutar(dispositivosDemo.listarSedes())).map((s) => s.nombre)).toContain('Sede Cayma')
+  })
+})
+
+describe('marcacionesDemo.registrar · método móvil y QR (issue #66)', () => {
+  const ubicacion = { latitud: -16.409047, longitud: -71.537451 }
+
+  it('móvil: exige la ubicación y la acepta con el dispositivo móvil', async () => {
+    const sin = await ejecutar(marcacionesDemo.registrar(1, { tipo: 'ENT', dispositivo: 'MOV-01' })).catch((e: unknown) => e)
+    expect((sin as ErrorApi).cuerpo).toHaveProperty('latitud')
+
+    const marcacion = await ejecutar(marcacionesDemo.registrar(1, { tipo: 'ENT', dispositivo: 'MOV-01', ubicacion }))
+    expect(marcacion).toMatchObject({ dispositivo: 'MOV-01', metodo: 'MOV' })
+  })
+
+  it('QR: se registra con el dispositivo QR y no admite coordenadas', async () => {
+    const marcacion = await ejecutar(marcacionesDemo.registrar(1, { tipo: 'IRF', dispositivo: 'QRC-01' }))
+    expect(marcacion).toMatchObject({ dispositivo: 'QRC-01', metodo: 'QRC' })
+
+    const error = await ejecutar(marcacionesDemo.registrar(1, { tipo: 'FRF', dispositivo: 'QRC-01', ubicacion })).catch((e: unknown) => e)
+    expect((error as ErrorApi).cuerpo).toHaveProperty('latitud')
+  })
+
+  it('web (sin dispositivo elegido) sigue usando WEB-01', async () => {
+    expect(await ejecutar(marcacionesDemo.registrar(1, { tipo: 'ENT' }))).toMatchObject({ dispositivo: 'WEB-01', metodo: 'WEB' })
+  })
+
+  it('un dispositivo inexistente o dado de baja responde 400', async () => {
+    for (const dispositivo of ['NO-EXISTE', 'QRC-02']) {
+      const error = await ejecutar(marcacionesDemo.registrar(1, { tipo: 'ENT', dispositivo })).catch((e: unknown) => e)
+      expect((error as ErrorApi).estado).toBe(400)
+      expect((error as ErrorApi).cuerpo).toHaveProperty('dispositivo')
+    }
+  })
+})
+

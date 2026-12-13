@@ -405,3 +405,80 @@ class Marcacion(models.Model):
 
     def __str__(self):
         return f"{self.trabajador_id} · {self.tipo_marcacion_id} · {self.fecha_hora:%Y-%m-%d %H:%M:%S}"
+
+
+# ----------------------------------------------------------------------
+# Operación · Bitácora de cambios (E5T_BITACORA_CAMBIO) · SOLO INSERT y SELECT
+# ----------------------------------------------------------------------
+class BitacoraInmutableError(Exception):
+    """Se intentó modificar o borrar una fila de la bitácora de cambios."""
+
+
+class BitacoraCambioQuerySet(models.QuerySet):
+    """Sin UPDATE ni DELETE masivos: la bitácora solo se inserta y se lee."""
+
+    def update(self, **kwargs):
+        raise BitacoraInmutableError("bitacora_cambio solo permite insertar y leer.")
+
+    def delete(self):
+        raise BitacoraInmutableError("bitacora_cambio solo permite insertar y leer.")
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise BitacoraInmutableError("bitacora_cambio solo permite insertar y leer.")
+
+
+class AccionCambio(models.TextChoices):
+    CREACION = "C", "Creación"
+    MODIFICACION = "M", "Modificación"
+    BAJA = "B", "Baja lógica"
+
+
+class BitacoraCambio(models.Model):
+    """E5T_BITACORA_CAMBIO · Quién cambió qué y cuándo (tabla asistencia.bitacora_cambio).
+
+    Solo se inserta y se lee (HU-06, CA-02): ni el ORM ni la BD permiten
+    modificar o borrar una fila. La BD lo refuerza con un trigger (migración
+    0005) y con los permisos del rol de la aplicación (database/03).
+    `detalle` guarda los valores `{"campo": {"antes": ..., "despues": ...}}`.
+    """
+
+    ENTIDAD_TURNO = "turno"
+    ENTIDAD_DISPOSITIVO = "dispositivo"
+
+    id = models.BigAutoField(primary_key=True, db_column="bitacora_cambio_id")
+    empresa_id = models.BigIntegerField()
+    entidad = models.CharField(max_length=50)
+    entidad_id = models.BigIntegerField()
+    accion = models.CharField(max_length=1, choices=AccionCambio.choices)
+    detalle = models.JSONField(default=dict)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    creado_por = models.CharField(max_length=128)
+
+    objects = BitacoraCambioQuerySet.as_manager()
+
+    class Meta:
+        db_table = 'asistencia\".\"bitacora_cambio'
+        ordering = ["-creado_en", "-id"]
+        indexes = [
+            models.Index(fields=["empresa_id", "creado_en"], name="ix_bitacora_empresa_fecha"),
+            models.Index(fields=["entidad", "entidad_id"], name="ix_bitacora_entidad"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(accion__in=["C", "M", "B"]), name="ck_bitacora_cambio_accion_cmb"
+            ),
+            models.CheckConstraint(
+                condition=~Q(entidad=""), name="ck_bitacora_cambio_entidad_no_vacia"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.entidad} {self.entidad_id} · {self.accion} · {self.creado_por}"
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise BitacoraInmutableError("bitacora_cambio solo permite insertar y leer.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise BitacoraInmutableError("bitacora_cambio solo permite insertar y leer.")

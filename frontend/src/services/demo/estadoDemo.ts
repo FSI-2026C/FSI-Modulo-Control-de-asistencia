@@ -74,7 +74,7 @@ export function restablecerDatosDemo(): void {
   publicar({ falloArmado: null, version: instantanea.version + 1 })
 }
 
-export function siguienteId(coleccion: 'turnos' | 'marcaciones'): number {
+export function siguienteId(coleccion: 'turnos' | 'marcaciones' | 'dispositivos'): number {
   const ids = datos[coleccion].map((elemento) => elemento.id)
   return (ids.length > 0 ? Math.max(...ids) : 0) + 1
 }

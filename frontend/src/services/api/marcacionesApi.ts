@@ -10,7 +10,9 @@ const RUTA = '/marcaciones/'
 
 export const marcacionesApi: MarcacionesServicio = {
   async registrar(trabajadorId, datos) {
-    if (!entorno.codigoDispositivoWeb) {
+    // Web usa el dispositivo configurado; móvil y QR llegan con el código del dispositivo elegido en la pantalla.
+    const codigoDispositivo = datos.dispositivo?.trim() || entorno.codigoDispositivoWeb
+    if (!codigoDispositivo) {
       throw new ErrorContratoPendiente(
         'Falta el código del dispositivo web. Backend debe indicar cuál es y se configura en VITE_CODIGO_DISPOSITIVO_WEB (ver .env.example).',
       )
@@ -21,10 +23,15 @@ export const marcacionesApi: MarcacionesServicio = {
     const cuerpo: MarcacionCrearDto = {
       trabajador: trabajadorId,
       tipo_marcacion: datos.tipo,
-      dispositivo: entorno.codigoDispositivoWeb,
+      dispositivo: codigoDispositivo,
     }
     const observacion = datos.observacion?.trim()
     if (observacion) cuerpo.observacion = observacion
+    if (datos.ubicacion) {
+      // La API admite hasta 6 decimales; se envían como texto para que no cambien al serializar.
+      cuerpo.latitud = datos.ubicacion.latitud.toFixed(6)
+      cuerpo.longitud = datos.ubicacion.longitud.toFixed(6)
+    }
 
     return aMarcacion(await solicitar<MarcacionDto>(RUTA, { metodo: 'POST', cuerpo }))
   },

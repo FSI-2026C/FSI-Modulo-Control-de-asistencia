@@ -1,4 +1,5 @@
 import type { Trabajador } from '@/types/comun'
+import type { Dispositivo, Sede } from '@/types/dispositivos'
 import type { Marcacion, TipoMarcacion } from '@/types/marcaciones'
 import type { DiaTurno, NumeroDia, Turno } from '@/types/turnos'
 import { sumarDias } from '@/utils/fechas'
@@ -11,6 +12,8 @@ import { DIAS_SEMANA } from '@/utils/textos'
 
 export interface DatosDemo {
   trabajadores: Trabajador[]
+  dispositivos: Dispositivo[]
+  sedes: Sede[]
   turnos: Turno[]
   marcaciones: Marcacion[]
 }
@@ -23,6 +26,23 @@ export const TRABAJADORES_DEMO: Trabajador[] = [
   { id: 5, nombre: 'Mariela Choque Apaza' },
   { id: 6, nombre: 'Carla Mendoza Vera' },
 ]
+
+export const SEDES_DEMO: Sede[] = [
+  { id: 1, nombre: 'Sede principal', codigo: '0000' },
+  { id: 2, nombre: 'Sede Cayma', codigo: '0001' },
+  { id: 3, nombre: 'Sede Mollendo', codigo: '0002' },
+]
+
+function crearDispositivosDemo(): Dispositivo[] {
+  const base = { estado: 'A' as const, tieneMarcaciones: false, creadoEn: '2026-03-02T14:00:00Z', actualizadoEn: null }
+  return [
+    { ...base, id: 1, codigo: 'WEB-01', nombre: 'Portal web de asistencia', tipo: 'WEB', tipoNombre: 'Aplicación web', requiereUbicacion: false, establecimientoId: 1, establecimientoNombre: 'Sede principal' },
+    { ...base, id: 2, codigo: 'MOV-01', nombre: 'Aplicación móvil', tipo: 'MOV', tipoNombre: 'Aplicación móvil', requiereUbicacion: true, establecimientoId: 1, establecimientoNombre: 'Sede principal' },
+    { ...base, id: 3, codigo: 'QRC-01', nombre: 'Lector QR sede principal', tipo: 'QRC', tipoNombre: 'Código QR', requiereUbicacion: false, establecimientoId: 1, establecimientoNombre: 'Sede principal' },
+    { ...base, id: 4, codigo: 'MAN-01', nombre: 'Registro manual de RR. HH.', tipo: 'MAN', tipoNombre: 'Registro manual', requiereUbicacion: false, establecimientoId: 1, establecimientoNombre: 'Sede principal' },
+    { ...base, id: 5, codigo: 'QRC-02', nombre: 'Lector QR almacén (retirado)', tipo: 'QRC', tipoNombre: 'Código QR', requiereUbicacion: false, establecimientoId: 2, establecimientoNombre: 'Sede Cayma', estado: 'I', actualizadoEn: '2026-06-10T15:30:00Z' },
+  ]
+}
 
 /** Ventana anti-duplicado que simula el servidor demo (en el backend real es un parámetro configurable). */
 export const VENTANA_ANTIDUPLICADO_SEGUNDOS = 60
@@ -184,6 +204,8 @@ function crearMarcacionesDemo(hoy: string): Marcacion[] {
 export function crearDatosDemo(hoy: string): DatosDemo {
   return {
     trabajadores: TRABAJADORES_DEMO.map((t) => ({ ...t })),
+    dispositivos: crearDispositivosDemo(),
+    sedes: SEDES_DEMO.map((sede) => ({ ...sede })),
     turnos: crearTurnosDemo(),
     marcaciones: crearMarcacionesDemo(hoy),
   }

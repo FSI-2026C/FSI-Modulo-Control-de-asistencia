@@ -1,9 +1,11 @@
 import { entorno, type ModoApi } from '@/config/entorno'
 import type { Servicios } from './contratos'
+import { dispositivosApi } from './api/dispositivosApi'
 import { marcacionesApi } from './api/marcacionesApi'
 import { sesionApi } from './api/sesionApi'
 import { trabajadoresApi } from './api/trabajadoresApi'
 import { turnosApi } from './api/turnosApi'
+import { dispositivosDemo } from './demo/dispositivosDemo'
 import { marcacionesDemo } from './demo/marcacionesDemo'
 import { sesionDemo } from './demo/sesionDemo'
 import { trabajadoresDemo } from './demo/trabajadoresDemo'
@@ -15,9 +17,21 @@ import { turnosDemo } from './demo/turnosDemo'
  */
 export function crearServicios(modo: ModoApi): Servicios {
   if (modo === 'api') {
-    return { turnos: turnosApi, marcaciones: marcacionesApi, trabajadores: trabajadoresApi, sesion: sesionApi }
+    return {
+      turnos: turnosApi,
+      marcaciones: marcacionesApi,
+      dispositivos: dispositivosApi,
+      trabajadores: trabajadoresApi,
+      sesion: sesionApi,
+    }
   }
-  return { turnos: turnosDemo, marcaciones: marcacionesDemo, trabajadores: trabajadoresDemo, sesion: sesionDemo }
+  return {
+    turnos: turnosDemo,
+    marcaciones: marcacionesDemo,
+    dispositivos: dispositivosDemo,
+    trabajadores: trabajadoresDemo,
+    sesion: sesionDemo,
+  }
 }
 
 export const servicios: Servicios = crearServicios(entorno.modo)
