@@ -8,13 +8,13 @@ export function BarraInferior() {
       aria-label="Secciones"
       className="fixed inset-x-0 bottom-0 z-30 border-t border-borde bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
     >
-      <ul className="grid grid-cols-5">
+      <ul className="grid grid-cols-4">
         {ENLACES.map(({ ruta, texto, icono: Icono }) => (
           <li key={ruta}>
             <NavLink
               to={ruta}
               className={({ isActive }) =>
-                `flex flex-col items-center gap-1 px-2 pb-2 pt-2.5 text-xs font-medium ${
+                `flex min-h-14 flex-col items-center justify-center gap-1 px-1 py-1.5 text-[11px] font-medium ${
                   isActive ? 'text-petroleo-700' : 'text-tinta-suave'
                 }`
               }

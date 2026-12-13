@@ -8,6 +8,9 @@ import { PaginaCorrecciones } from '@/pages/correcciones/PaginaCorrecciones'
 import { PaginaMarcar } from '@/pages/marcar/PaginaMarcar'
 import { PaginaNoEncontrada } from '@/pages/PaginaNoEncontrada'
 import { PaginaTurnos } from '@/pages/turnos/PaginaTurnos'
+import { PaginaHorariosTrabajador } from '@/pages/horarios/PaginaHorariosTrabajador'
+import { PaginaAsistenciaDiaria } from '@/pages/asistenciaDiaria/PaginaAsistenciaDiaria'
+import { PaginaCierrePeriodo } from '@/pages/cierrePeriodo/PaginaCierrePeriodo'
 
 export default function App() {
   return (
@@ -21,6 +24,9 @@ export default function App() {
             <Route path="consulta" element={<PaginaConsulta />} />
             <Route path="dispositivos" element={<PaginaDispositivos />} />
             <Route path="correcciones" element={<PaginaCorrecciones />} />
+            <Route path="horarios" element={<PaginaHorariosTrabajador />} />
+            <Route path="asistencia-diaria" element={<PaginaAsistenciaDiaria />} />
+            <Route path="cierre-periodo" element={<PaginaCierrePeriodo />} />
             <Route path="*" element={<PaginaNoEncontrada />} />
           </Route>
         </Routes>

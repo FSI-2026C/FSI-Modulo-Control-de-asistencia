@@ -34,7 +34,7 @@ export function AppLayout() {
       <main
         id="contenido"
         tabIndex={-1}
-        className="mx-auto w-full max-w-6xl px-4 pb-28 pt-6 sm:px-6 lg:px-10 lg:pb-14 lg:pt-10"
+        className="mx-auto w-full max-w-6xl px-4 pb-36 pt-6 sm:px-6 lg:px-10 lg:pb-14 lg:pt-10"
       >
         <Outlet key={version} />
       </main>

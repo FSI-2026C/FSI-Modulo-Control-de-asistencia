@@ -6,12 +6,18 @@ import { marcacionesApi } from './api/marcacionesApi'
 import { sesionApi } from './api/sesionApi'
 import { trabajadoresApi } from './api/trabajadoresApi'
 import { turnosApi } from './api/turnosApi'
+import { horariosTrabajadorApi } from './api/horariosTrabajadorApi'
+import { asistenciaDiariaApi } from './api/asistenciaDiariaApi'
+import { cierrePeriodoApi } from './api/cierrePeriodoApi'
 import { dispositivosDemo } from './demo/dispositivosDemo'
 import { correccionesDemo } from './demo/correccionesDemo'
 import { marcacionesDemo } from './demo/marcacionesDemo'
 import { sesionDemo } from './demo/sesionDemo'
 import { trabajadoresDemo } from './demo/trabajadoresDemo'
 import { turnosDemo } from './demo/turnosDemo'
+import { horariosTrabajadorDemo } from './demo/horariosTrabajadorDemo'
+import { asistenciaDiariaDemo } from './demo/asistenciaDiariaDemo'
+import { cierrePeriodoDemo } from './demo/cierrePeriodoDemo'
 
 /**
  * Punto único donde se decide si la aplicación usa la API real o los datos de demostración.
@@ -26,6 +32,9 @@ export function crearServicios(modo: ModoApi): Servicios {
       trabajadores: trabajadoresApi,
       sesion: sesionApi,
       correcciones: correccionesApi,
+      horariosTrabajador: horariosTrabajadorApi,
+      asistenciaDiaria: asistenciaDiariaApi,
+      cierrePeriodo: cierrePeriodoApi,
     }
   }
   return {
@@ -35,6 +44,9 @@ export function crearServicios(modo: ModoApi): Servicios {
     trabajadores: trabajadoresDemo,
     sesion: sesionDemo,
     correcciones: correccionesDemo,
+    horariosTrabajador: horariosTrabajadorDemo,
+    asistenciaDiaria: asistenciaDiariaDemo,
+    cierrePeriodo: cierrePeriodoDemo,
   }
 }
 
