@@ -10,11 +10,22 @@ from collections import Counter
 
 from rest_framework import serializers
 
-from asistencia.models import Dispositivo, Estado, Marcacion, SiNo, TipoDispositivo, Turno, TurnoDia
+from asistencia.models import (
+    AsignacionTurno,
+    Dispositivo,
+    Estado,
+    Feriado,
+    Marcacion,
+    SiNo,
+    TipoDispositivo,
+    Turno,
+    TurnoDia,
+)
+from asistencia.services import horarios as servicio_horarios
 from asistencia.services import marcaciones as servicio_marcaciones
 from asistencia.services import turnos as servicio_turnos
 from asistencia.validators import validar_texto_libre
-from core.models import Trabajador
+from core.models import Establecimiento, Trabajador
 
 NOMBRES_DIA = {
     1: "lunes",
@@ -416,4 +427,235 @@ class DispositivoSerializer(serializers.ModelSerializer):
         model = Dispositivo
         fields = ["id", "empresa_id", "establecimiento_id", "tipo_dispositivo", "codigo", "nombre", "estado", "creado_en", "creado_por", "actualizado_en", "actualizado_por"]
         read_only_fields = ["id", "creado_en", "creado_por", "actualizado_en", "actualizado_por"]
+
+
+# ======================================================================
+# HU-04 · Asignación de turnos y feriados
+# ======================================================================
+class AsignacionTurnoSerializer(serializers.ModelSerializer):
+    """Contrato de `/api/asistencia/asignaciones-turno/` (CA-01 a CA-06 de HU-04)."""
+
+    empresa_id = serializers.IntegerField(required=False, min_value=1)
+    trabajador = serializers.IntegerField(
+        source="trabajador_id",
+        min_value=1,
+        help_text="Identificador del trabajador al que se asigna el turno.",
+    )
+    trabajador_nombre = serializers.SerializerMethodField(read_only=True)
+    turno = serializers.IntegerField(
+        source="turno_id",
+        min_value=1,
+        help_text="Identificador del turno activo a asignar.",
+    )
+    turno_nombre = serializers.CharField(source="turno.nombre", read_only=True)
+    hora_entrada = serializers.TimeField(
+        source="turno.hora_entrada", format="%H:%M", read_only=True
+    )
+    hora_salida = serializers.TimeField(
+        source="turno.hora_salida", format="%H:%M", read_only=True
+    )
+    fecha_inicio = serializers.DateField(help_text="Primer día de vigencia (AAAA-MM-DD).")
+    fecha_fin = serializers.DateField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="Último día de vigencia (AAAA-MM-DD). Nulo = vigente sin fecha de término.",
+    )
+
+    class Meta:
+        model = AsignacionTurno
+        fields = [
+            "id",
+            "empresa_id",
+            "trabajador",
+            "trabajador_nombre",
+            "turno",
+            "turno_nombre",
+            "hora_entrada",
+            "hora_salida",
+            "fecha_inicio",
+            "fecha_fin",
+            "estado",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        read_only_fields = [
+            "id",
+            "trabajador_nombre",
+            "turno_nombre",
+            "hora_entrada",
+            "hora_salida",
+            "estado",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            copia = dict(data)
+            if "trabajador" not in copia and "trabajador_id" in copia:
+                copia["trabajador"] = copia["trabajador_id"]
+            if "turno" not in copia and "turno_id" in copia:
+                copia["turno"] = copia["turno_id"]
+            data = copia
+        return super().to_internal_value(data)
+
+    def validate(self, datos: dict) -> dict:
+        if self.instance is not None:
+            if datos.get("fecha_fin") is None:
+                raise serializers.ValidationError(
+                    {"fecha_fin": ["Indique la fecha de fin para cerrar la vigencia de la asignación."]}
+                )
+            return datos
+
+        empresa_sesion = self.context.get("empresa_id")
+        trabajador = servicio_horarios.resolver_trabajador_asignacion(
+            datos["trabajador_id"], empresa_id=empresa_sesion
+        )
+        if "empresa_id" in datos and datos["empresa_id"] != trabajador.empresa_id:
+            raise serializers.ValidationError(
+                {"empresa_id": ["La empresa no coincide con la del trabajador."]}
+            )
+        turno = servicio_horarios.resolver_turno_activo(
+            datos["turno_id"], trabajador.empresa_id
+        )
+        servicio_horarios.validar_rango_en_vinculo_laboral(
+            trabajador, datos["fecha_inicio"], datos.get("fecha_fin")
+        )
+        datos["trabajador_obj"] = trabajador
+        datos["turno_obj"] = turno
+        return datos
+
+    def create(self, validated_data: dict) -> AsignacionTurno:
+        return servicio_horarios.asignar_turno(
+            trabajador=validated_data["trabajador_obj"],
+            turno=validated_data["turno_obj"],
+            fecha_inicio=validated_data["fecha_inicio"],
+            fecha_fin=validated_data.get("fecha_fin"),
+            actor=validated_data.get("actor", "sistema"),
+        )
+
+    def update(self, instance: AsignacionTurno, validated_data: dict) -> AsignacionTurno:
+        return servicio_horarios.cerrar_vigencia_asignacion(
+            instance,
+            fecha_fin=validated_data["fecha_fin"],
+            actor=validated_data.get("actor", "sistema"),
+        )
+
+    def get_trabajador_nombre(self, obj: AsignacionTurno) -> str | None:
+        nombres = self.context.get("nombres_trabajadores")
+        if nombres is not None:
+            return nombres.get(obj.trabajador_id)
+        trab = Trabajador.objects.filter(pk=obj.trabajador_id).only("apellidos_nombres").first()
+        return trab.apellidos_nombres if trab else None
+
+
+class FeriadoSerializer(serializers.ModelSerializer):
+    """Contrato de `/api/asistencia/feriados/` (CA-07 y CA-08 de HU-04)."""
+
+    empresa_id = serializers.IntegerField(required=False, min_value=1)
+    establecimiento_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        default=None,
+        min_value=1,
+        help_text="Sede a la que aplica el feriado. Nulo = feriado general para toda la empresa.",
+    )
+    establecimiento_nombre = serializers.SerializerMethodField(read_only=True)
+    es_general = serializers.SerializerMethodField(read_only=True)
+    descripcion = serializers.CharField(
+        max_length=Feriado.DESCRIPCION_MAX,
+        validators=[validar_texto_libre],
+        help_text="Nombre o motivo del feriado (máx. 150, sin | / \\).",
+    )
+
+    class Meta:
+        model = Feriado
+        fields = [
+            "id",
+            "empresa_id",
+            "establecimiento_id",
+            "establecimiento_nombre",
+            "es_general",
+            "fecha",
+            "descripcion",
+            "estado",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        read_only_fields = [
+            "id",
+            "establecimiento_nombre",
+            "es_general",
+            "estado",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        validators = []
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "establecimiento_id" not in data and "establecimiento" in data:
+            copia = dict(data)
+            copia["establecimiento_id"] = copia["establecimiento"]
+            data = copia
+        return super().to_internal_value(data)
+
+    def validate_descripcion(self, valor: str) -> str:
+        valor = valor.strip()
+        if not valor:
+            raise serializers.ValidationError("La descripción del feriado no puede estar vacía.")
+        return valor
+
+    def validate(self, datos: dict) -> dict:
+        empresa_sesion = self.context.get("empresa_id")
+        if self.instance is None:
+            empresa_id = datos.get("empresa_id") or empresa_sesion
+            if empresa_id is None:
+                raise serializers.ValidationError(
+                    {"empresa_id": ["Indique la empresa del feriado."]}
+                )
+            if empresa_sesion is not None and empresa_id != empresa_sesion:
+                raise serializers.ValidationError(
+                    {"empresa_id": ["No puede registrar feriados para otra empresa."]}
+                )
+            datos["empresa_id"] = empresa_id
+        elif "empresa_id" in datos and datos["empresa_id"] != self.instance.empresa_id:
+            raise serializers.ValidationError(
+                {"empresa_id": ["No puede trasladar un feriado a otra empresa."]}
+            )
+        return datos
+
+    def create(self, validated_data: dict) -> Feriado:
+        actor = validated_data.pop("actor", "sistema")
+        return servicio_horarios.crear_feriado(
+            empresa_id=validated_data["empresa_id"],
+            fecha=validated_data["fecha"],
+            descripcion=validated_data["descripcion"],
+            establecimiento_id=validated_data.get("establecimiento_id"),
+            actor=actor,
+        )
+
+    def update(self, instance: Feriado, validated_data: dict) -> Feriado:
+        actor = validated_data.pop("actor", "sistema")
+        return servicio_horarios.actualizar_feriado(instance, validated_data, actor=actor)
+
+    def get_establecimiento_nombre(self, obj: Feriado) -> str | None:
+        if obj.establecimiento_id is None:
+            return None
+        sedes = self.context.get("nombres_sedes")
+        if sedes is not None:
+            return sedes.get(obj.establecimiento_id)
+        sede = Establecimiento.objects.filter(pk=obj.establecimiento_id).only("nombre").first()
+        return sede.nombre if sede else None
+
+    def get_es_general(self, obj: Feriado) -> bool:
+        return obj.establecimiento_id is None
 

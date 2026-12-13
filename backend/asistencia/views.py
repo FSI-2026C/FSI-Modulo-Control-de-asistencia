@@ -569,3 +569,270 @@ class BitacoraViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     def get_queryset(self):
         qs = super().get_queryset(); empresa = self.request.headers.get("X-Empresa-ID") or getattr(self.request.user, "empresa_id", None)
         return qs.filter(empresa_id=empresa) if empresa else qs.none()
+
+
+# ======================================================================
+# HU-04 · Asignación de turnos y feriados
+# ======================================================================
+from datetime import date as _date
+from django.db.models import Q as _Q
+from rest_framework.exceptions import PermissionDenied
+from asistencia.models import AsignacionTurno, Feriado
+from asistencia.serializers import AsignacionTurnoSerializer, FeriadoSerializer
+from asistencia.services import horarios as servicio_horarios
+from core.models import Establecimiento
+
+
+def _entero_query(valor: str | None, campo: str) -> int | None:
+    if valor in (None, ""):
+        return None
+    texto = str(valor).strip()
+    if not texto.isdigit() or int(texto) < 1:
+        raise ValidationError({campo: ["Debe ser un número entero positivo."]})
+    return int(texto)
+
+
+def _fecha_query(valor: str | None, campo: str) -> _date | None:
+    if valor in (None, ""):
+        return None
+    try:
+        return _date.fromisoformat(str(valor).strip())
+    except ValueError as exc:
+        raise ValidationError({campo: ["Fecha inválida. Use el formato AAAA-MM-DD."]}) from exc
+
+
+EJEMPLO_ASIGNACION_PETICION = OpenApiExample(
+    "Asignar turno de mañana",
+    value={"trabajador": 1, "turno": 1, "fecha_inicio": "2026-11-01", "fecha_fin": None},
+    request_only=True,
+)
+
+EJEMPLO_FERIADO_PETICION = OpenApiExample(
+    "Registrar feriado nacional",
+    value={"empresa_id": 1, "fecha": "2026-12-25", "descripcion": "Navidad", "establecimiento_id": None},
+    request_only=True,
+)
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Listar asignaciones e historial de turnos",
+        description=(
+            "Devuelve las asignaciones de turno (vigentes e históricas cerradas) ordenadas de más "
+            "reciente a más antigua (CA-05). RR.HH. consulta toda su empresa; un trabajador solo las suyas."
+        ),
+        parameters=[
+            OpenApiParameter("trabajador_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("turno_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("estado", str, OpenApiParameter.QUERY, enum=list(VALORES_FILTRO_ESTADO), required=False),
+            OpenApiParameter("fecha", str, OpenApiParameter.QUERY, description="Filtra la asignación vigente en AAAA-MM-DD.", required=False),
+        ],
+        tags=["Horarios"],
+    ),
+    retrieve=extend_schema(summary="Detalle de una asignación de turno", tags=["Horarios"]),
+    create=extend_schema(
+        summary="Asignar turno a un trabajador",
+        description=(
+            "Crea una asignación de turno activo (201, CA-01). Rechaza turnos inactivos (CA-02), "
+            "cruces de fechas (CA-03), `fecha_fin < fecha_inicio` (CA-04) y fechas fuera del vínculo "
+            "laboral del trabajador (CA-06). Si el trabajador tenía una asignación abierta previa "
+            "anterior a `fecha_inicio`, la cierra automáticamente en `fecha_inicio - 1 día` y conserva "
+            "el historial (CA-05). Solo RR.HH. (403, CA-09)."
+        ),
+        examples=[EJEMPLO_ASIGNACION_PETICION],
+        tags=["Horarios"],
+    ),
+    partial_update=extend_schema(
+        summary="Cerrar vigencia de una asignación de turno",
+        description="Fija `fecha_fin` y cierra la vigencia sin eliminar el historial. Solo RR.HH. (403, CA-09).",
+        tags=["Horarios"],
+    ),
+)
+class AsignacionTurnoViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Asignaciones e historial de turnos por trabajador. Endpoint: /api/asistencia/asignaciones-turno/."""
+
+    serializer_class = AsignacionTurnoSerializer
+    queryset = AsignacionTurno.objects.select_related("turno").all()
+    pagination_class = None
+    http_method_names = ["get", "post", "patch", "head", "options"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            perfil = obtener_perfil(request)
+            if not perfil.es_rrhh:
+                raise PermissionDenied(
+                    "Solo el personal de RR.HH. puede asignar o modificar turnos de trabajadores."
+                )
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        perfil = obtener_perfil(self.request)
+
+        if not perfil.es_rrhh:
+            if perfil.trabajador_id is None:
+                raise PermissionDenied(
+                    "Solo el personal de RR.HH. o el propio trabajador pueden consultar asignaciones."
+                )
+            pedido = _entero_query(self.request.query_params.get("trabajador_id"), "trabajador_id")
+            if pedido is not None and pedido != perfil.trabajador_id:
+                raise PermissionDenied(
+                    "Solo el personal de RR.HH. puede consultar las asignaciones de otro trabajador."
+                )
+            queryset = queryset.filter(trabajador_id=perfil.trabajador_id)
+        else:
+            empresa_id = perfil.empresa_id or _entero_query(
+                self.request.query_params.get("empresa_id"), "empresa_id"
+            )
+            if empresa_id is not None:
+                queryset = queryset.filter(empresa_id=empresa_id)
+
+        if self.action != "list":
+            return queryset
+
+        trabajador_id = _entero_query(self.request.query_params.get("trabajador_id"), "trabajador_id")
+        if trabajador_id is not None:
+            queryset = queryset.filter(trabajador_id=trabajador_id)
+
+        turno_id = _entero_query(self.request.query_params.get("turno_id"), "turno_id")
+        if turno_id is not None:
+            queryset = queryset.filter(turno_id=turno_id)
+
+        estado_raw = (self.request.query_params.get("estado") or FILTRO_ESTADO_TODOS).strip()
+        estado = FILTRO_ESTADO_TODOS if estado_raw.lower() == FILTRO_ESTADO_TODOS else estado_raw.upper()
+        if estado not in VALORES_FILTRO_ESTADO:
+            raise ValidationError({"estado": ["Valor inválido. Use A, I o todos."]})
+        if estado != FILTRO_ESTADO_TODOS:
+            queryset = queryset.filter(estado=estado)
+
+        fecha = _fecha_query(self.request.query_params.get("fecha"), "fecha")
+        if fecha is not None:
+            queryset = queryset.filter(fecha_inicio__lte=fecha).filter(
+                _Q(fecha_fin__isnull=True) | _Q(fecha_fin__gte=fecha)
+            )
+
+        return queryset.order_by("-fecha_inicio", "-id")
+
+    def get_serializer_context(self):
+        contexto = super().get_serializer_context()
+        perfil = obtener_perfil(self.request)
+        if perfil.empresa_id is not None:
+            contexto["empresa_id"] = perfil.empresa_id
+        return contexto
+
+    def perform_create(self, serializer):
+        serializer.save(actor=obtener_actor(self.request))
+
+    def perform_update(self, serializer):
+        serializer.save(actor=obtener_actor(self.request))
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Listar feriados",
+        description="Lista los feriados activos por defecto (`?estado=A|I|todos`), generales o por sede (CA-07).",
+        parameters=[
+            OpenApiParameter("estado", str, OpenApiParameter.QUERY, enum=list(VALORES_FILTRO_ESTADO), required=False),
+            OpenApiParameter("establecimiento_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("desde", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("hasta", str, OpenApiParameter.QUERY, required=False),
+        ],
+        tags=["Feriados"],
+    ),
+    retrieve=extend_schema(summary="Detalle de un feriado", tags=["Feriados"]),
+    create=extend_schema(
+        summary="Crear feriado",
+        description=(
+            "Crea un feriado general (`establecimiento_id = null`) o de sede (CA-07). "
+            "No permite dos feriados activos en la misma fecha y sede (400, CA-08). Solo RR.HH. (403, CA-09)."
+        ),
+        examples=[EJEMPLO_FERIADO_PETICION],
+        tags=["Feriados"],
+    ),
+    update=extend_schema(summary="Editar feriado (completo)", tags=["Feriados"]),
+    partial_update=extend_schema(summary="Editar feriado (parcial)", tags=["Feriados"]),
+    destroy=extend_schema(
+        summary="Eliminar feriado (baja lógica)",
+        description="Pasa el feriado a `estado = I` (baja lógica). Solo RR.HH. (403, CA-09).",
+        responses={204: OpenApiResponse(description="Feriado eliminado")},
+        tags=["Feriados"],
+    ),
+)
+class FeriadoViewSet(viewsets.ModelViewSet):
+    """CRUD de feriados generales o por sede. Endpoint: /api/asistencia/feriados/."""
+
+    serializer_class = FeriadoSerializer
+    queryset = Feriado.objects.all()
+    pagination_class = None
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            perfil = obtener_perfil(request)
+            if not perfil.es_rrhh:
+                raise PermissionDenied(
+                    "Solo el personal de RR.HH. puede crear, editar o eliminar feriados."
+                )
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        perfil = obtener_perfil(self.request)
+        empresa_id = perfil.empresa_id or _entero_query(
+            self.request.query_params.get("empresa_id"), "empresa_id"
+        )
+        if empresa_id is not None:
+            queryset = queryset.filter(empresa_id=empresa_id)
+
+        if self.action != "list":
+            return queryset
+
+        estado_raw = (self.request.query_params.get("estado") or Estado.ACTIVO.value).strip()
+        estado = FILTRO_ESTADO_TODOS if estado_raw.lower() == FILTRO_ESTADO_TODOS else estado_raw.upper()
+        if estado not in VALORES_FILTRO_ESTADO:
+            raise ValidationError({"estado": ["Valor inválido. Use A, I o todos."]})
+        if estado != FILTRO_ESTADO_TODOS:
+            queryset = queryset.filter(estado=estado)
+
+        sede_id = _entero_query(
+            self.request.query_params.get("establecimiento_id"), "establecimiento_id"
+        )
+        if sede_id is not None:
+            queryset = queryset.filter(
+                _Q(establecimiento_id__isnull=True) | _Q(establecimiento_id=sede_id)
+            )
+
+        desde = _fecha_query(self.request.query_params.get("desde"), "desde")
+        hasta = _fecha_query(self.request.query_params.get("hasta"), "hasta")
+        if desde and hasta and desde > hasta:
+            raise ValidationError({"desde": ["«desde» no puede ser posterior a «hasta»."]})
+        if desde is not None:
+            queryset = queryset.filter(fecha__gte=desde)
+        if hasta is not None:
+            queryset = queryset.filter(fecha__lte=hasta)
+
+        return queryset.order_by("fecha", "id")
+
+    def get_serializer_context(self):
+        contexto = super().get_serializer_context()
+        perfil = obtener_perfil(self.request)
+        if perfil.empresa_id is not None:
+            contexto["empresa_id"] = perfil.empresa_id
+        return contexto
+
+    def perform_create(self, serializer):
+        serializer.save(actor=obtener_actor(self.request))
+
+    def perform_update(self, serializer):
+        serializer.save(actor=obtener_actor(self.request))
+
+    def destroy(self, request, *args, **kwargs):
+        feriado = self.get_object()
+        servicio_horarios.eliminar_feriado(feriado, actor=obtener_actor(request))
+        return Response(status=status.HTTP_204_NO_CONTENT)
