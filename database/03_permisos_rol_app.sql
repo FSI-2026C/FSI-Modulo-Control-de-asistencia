@@ -44,3 +44,9 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO asistencia_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA asistencia TO asistencia_app;
 -- …y de nuevo la excepción: marcación solo INSERT y SELECT.
 REVOKE UPDATE, DELETE, TRUNCATE ON asistencia.marcacion FROM asistencia_app;
+
+
+-- HU-06: bitácora de cambios: únicamente inserción y lectura.
+GRANT SELECT, INSERT ON public.bitacora_cambio TO asistencia_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON public.bitacora_cambio FROM asistencia_app;
+GRANT USAGE, SELECT ON SEQUENCE public.bitacora_cambio_id_seq TO asistencia_app;

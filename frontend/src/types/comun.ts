@@ -24,3 +24,13 @@ export interface PerfilSesion {
   /** Personal de RR. HH.: puede consultar las marcaciones de cualquier trabajador de su empresa. */
   esRrhh: boolean
 }
+
+export interface Dispositivo {
+  id: number
+  empresaId: number
+  establecimientoId: number
+  tipo: 'WEB' | 'MOV' | 'QRC'
+  codigo: string
+  nombre: string
+  estado: Estado
+}

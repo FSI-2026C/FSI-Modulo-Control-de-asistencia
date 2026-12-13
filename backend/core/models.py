@@ -35,6 +35,8 @@ class Trabajador(models.Model):
         CentroCosto, null=True, blank=True, on_delete=models.PROTECT
     )
     activo = models.BooleanField(default=True)
+    jefe_directo = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="reportes")
+    rol = models.CharField(max_length=30, default="TRABAJADOR")
 
     class Meta:
         constraints = [
@@ -46,3 +48,31 @@ class Trabajador(models.Model):
 
     def __str__(self):
         return self.apellidos_nombres
+
+class BitacoraCambio(models.Model):
+    """Registro de auditoría append-only; no se actualiza ni elimina."""
+    empresa_id = models.BigIntegerField()
+    entidad = models.CharField(max_length=80)
+    entidad_id = models.CharField(max_length=64)
+    accion = models.CharField(max_length=30)
+    detalle = models.JSONField(default=dict)
+    actor = models.CharField(max_length=128)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'public"."bitacora_cambio'
+        ordering = ["-creado_en", "-id"]
+
+class RegistroDiaSimulado(models.Model):
+    """Consolidado de ejemplo para validar el mes antes de integrar Planillas."""
+    empresa_id = models.BigIntegerField()
+    trabajador = models.ForeignKey(Trabajador, on_delete=models.CASCADE)
+    fecha = models.DateField()
+    estado = models.CharField(max_length=3)
+    turno_nombre = models.CharField(max_length=100)
+    es_feriado = models.BooleanField(default=False)
+    observacion = models.CharField(max_length=160, blank=True)
+    class Meta:
+        db_table = "core_registrodiasimulado"
+        constraints = [models.UniqueConstraint(fields=["trabajador", "fecha"], name="uq_registro_simulado_trabajador_fecha")]
+        ordering = ["fecha", "trabajador_id"]

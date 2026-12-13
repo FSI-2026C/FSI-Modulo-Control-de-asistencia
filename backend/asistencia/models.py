@@ -405,3 +405,365 @@ class Marcacion(models.Model):
 
     def __str__(self):
         return f"{self.trabajador_id} · {self.tipo_marcacion_id} · {self.fecha_hora:%Y-%m-%d %H:%M:%S}"
+
+
+# ----------------------------------------------------------------------
+# HU-04 · Configuración y operación de horarios: Feriado y AsignacionTurno
+# ----------------------------------------------------------------------
+class Feriado(AuditoriaModel):
+    """E5M_FERIADO · Calendario de feriados generales o por sede (tabla asistencia.feriado).
+
+    `establecimiento_id` nulo indica que el feriado aplica a toda la empresa;
+    con valor aplica únicamente a esa sede. Baja lógica (`estado = I`).
+    """
+
+    DESCRIPCION_MAX = 150
+
+    id = models.AutoField(primary_key=True, db_column="feriado_id")
+    empresa_id = models.BigIntegerField()
+    establecimiento_id = models.BigIntegerField(null=True, blank=True)
+    fecha = models.DateField()
+    descripcion = models.CharField(max_length=150)
+    estado = models.CharField(
+        max_length=1, choices=Estado.choices, default=Estado.ACTIVO
+    )
+
+    class Meta:
+        db_table = 'asistencia"."feriado'
+        ordering = ["fecha", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["empresa_id", "fecha"],
+                condition=Q(estado="A", establecimiento_id__isnull=True),
+                name="uq_feriado_emp_fecha_general_act",
+            ),
+            models.UniqueConstraint(
+                fields=["empresa_id", "establecimiento_id", "fecha"],
+                condition=Q(estado="A", establecimiento_id__isnull=False),
+                name="uq_feriado_emp_sede_fecha_act",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["A", "I"]),
+                name="ck_feriado_estado_ai",
+            ),
+        ]
+
+    def __str__(self):
+        alcance = f"sede {self.establecimiento_id}" if self.establecimiento_id else "general"
+        return f"{self.fecha:%Y-%m-%d} · {self.descripcion} ({alcance})"
+
+    @property
+    def activo(self) -> bool:
+        return self.estado == Estado.ACTIVO
+
+
+class AsignacionTurno(AuditoriaModel):
+    """E5T_ASIGNACION_TURNO · Vigencia e historial de turnos por trabajador (tabla asistencia.asignacion_turno).
+
+    No se sobreescribe ni se borra físicamente: al cambiar de turno se cierra la
+    vigencia anterior (`fecha_fin = nueva.fecha_inicio - 1 día`, `estado = I`) y
+    se inserta una nueva fila activa conservando el historial (CA-05 de HU-04).
+    """
+
+    id = models.BigAutoField(primary_key=True, db_column="asignacion_id")
+    empresa_id = models.BigIntegerField()
+    trabajador_id = models.BigIntegerField()
+    turno = models.ForeignKey(
+        Turno,
+        on_delete=models.PROTECT,
+        related_name="asignaciones",
+        db_column="turno_id",
+    )
+    fecha_inicio = models.DateField()
+    fecha_fin = models.DateField(null=True, blank=True)
+    estado = models.CharField(
+        max_length=1, choices=Estado.choices, default=Estado.ACTIVO
+    )
+
+    class Meta:
+        db_table = 'asistencia"."asignacion_turno'
+        ordering = ["-fecha_inicio", "-id"]
+        indexes = [
+            models.Index(
+                fields=["trabajador_id", "fecha_inicio"],
+                name="ix_asig_turno_trab_fec_ini",
+            ),
+            models.Index(
+                fields=["empresa_id", "trabajador_id"],
+                name="ix_asig_turno_emp_trab",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(fecha_fin__isnull=True) | Q(fecha_fin__gte=F("fecha_inicio")),
+                name="ck_asignacion_turno_rango_fechas",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["A", "I"]),
+                name="ck_asignacion_turno_estado_ai",
+            ),
+        ]
+
+    def __str__(self):
+        fin = f"{self.fecha_fin:%Y-%m-%d}" if self.fecha_fin else "vigente"
+        return f"Trabajador {self.trabajador_id} → Turno {self.turno_id} ({self.fecha_inicio:%Y-%m-%d}..{fin})"
+
+    @property
+    def activo(self) -> bool:
+        return self.estado == Estado.ACTIVO
+
+
+# ----------------------------------------------------------------------
+# HU-05 · Consolidación: PeriodoAsistencia y AsistenciaDiaria
+# ----------------------------------------------------------------------
+class EstadoPeriodo(models.TextChoices):
+    """Estado del periodo mensual de asistencia (E5T_PERIODO_ASISTENCIA)."""
+
+    ABIERTO = "ABI", "Abierto"
+    CERRADO = "CER", "Cerrado"
+
+
+class PeriodoAsistencia(AuditoriaModel):
+    """E5T_PERIODO_ASISTENCIA · Periodo mensual por empresa (tabla asistencia.periodo_asistencia).
+
+    `periodo` tiene formato `AAAAMM`. Un periodo cerrado (`CER`) bloquea recálculos,
+    marcaciones manuales, permisos, horas extra y cambios en feriados de ese mes.
+    """
+
+    id = models.BigAutoField(primary_key=True, db_column="periodo_id")
+    periodo = models.CharField(max_length=6)
+    empresa_id = models.BigIntegerField()
+    fecha_inicio = models.DateField()
+    fecha_fin = models.DateField()
+    estado = models.CharField(
+        max_length=3, choices=EstadoPeriodo.choices, default=EstadoPeriodo.ABIERTO
+    )
+    cerrado_en = models.DateTimeField(null=True, blank=True)
+    cerrado_por = models.CharField(max_length=128, null=True, blank=True)
+    reaperturas = models.PositiveSmallIntegerField(default=0)
+    motivo_reapertura = models.CharField(max_length=300, null=True, blank=True)
+
+    class Meta:
+        db_table = 'asistencia"."periodo_asistencia'
+        ordering = ["-periodo", "empresa_id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["empresa_id", "periodo"],
+                name="uq_periodo_asistencia_emp_per",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["ABI", "CER"]),
+                name="ck_periodo_asistencia_estado",
+            ),
+            models.CheckConstraint(
+                condition=Q(fecha_fin__gte=F("fecha_inicio")),
+                name="ck_periodo_asistencia_fechas",
+            ),
+            models.CheckConstraint(
+                condition=Q(reaperturas__gte=0) & Q(reaperturas__lte=99),
+                name="ck_periodo_asistencia_reaperturas",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Empresa {self.empresa_id} · {self.periodo} ({self.estado})"
+
+    @property
+    def abierto(self) -> bool:
+        return self.estado == EstadoPeriodo.ABIERTO
+
+
+class AsistenciaDiaria(AuditoriaModel):
+    """E5T_ASISTENCIA_DIARIA · Consolidado diario por trabajador (tabla asistencia.asistencia_diaria).
+
+    Se genera mediante el servicio de consolidación a partir de marcaciones,
+    turno vigente, feriados, solicitudes aprobadas y horas extra aprobadas.
+    """
+
+    id = models.BigAutoField(primary_key=True, db_column="asistencia_diaria_id")
+    trabajador_id = models.BigIntegerField()
+    fecha = models.DateField()
+    empresa_id = models.BigIntegerField()
+    turno = models.ForeignKey(
+        Turno,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="asistencias_diarias",
+        db_column="turno_id",
+    )
+    primera_entrada = models.DateTimeField(null=True, blank=True)
+    ultima_salida = models.DateTimeField(null=True, blank=True)
+    minutos_trabajados = models.PositiveSmallIntegerField(default=0)
+    minutos_tardanza = models.PositiveSmallIntegerField(default=0)
+    minutos_extra = models.PositiveSmallIntegerField(default=0)
+    estado = models.ForeignKey(
+        EstadoAsistencia,
+        on_delete=models.PROTECT,
+        related_name="asistencias_diarias",
+        db_column="estado_codigo",
+    )
+    periodo = models.CharField(max_length=6)
+    solicitud_id = models.BigIntegerField(null=True, blank=True)
+    recalculado_en = models.DateTimeField()
+
+    class Meta:
+        db_table = 'asistencia"."asistencia_diaria'
+        ordering = ["fecha", "trabajador_id"]
+        indexes = [
+            models.Index(
+                fields=["empresa_id", "periodo"],
+                name="ix_asd_empresa_periodo",
+            ),
+            models.Index(
+                fields=["empresa_id", "fecha"],
+                name="ix_asd_empresa_fecha",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["trabajador_id", "fecha"],
+                name="uq_asistencia_diaria_trab_fecha",
+            ),
+            models.CheckConstraint(
+                condition=Q(minutos_trabajados__gte=0) & Q(minutos_trabajados__lte=1440),
+                name="ck_asd_min_trabajados",
+            ),
+            models.CheckConstraint(
+                condition=Q(minutos_tardanza__gte=0) & Q(minutos_tardanza__lte=1440),
+                name="ck_asd_min_tardanza",
+            ),
+            models.CheckConstraint(
+                condition=Q(minutos_extra__gte=0) & Q(minutos_extra__lte=1440),
+                name="ck_asd_min_extra",
+            ),
+            models.CheckConstraint(
+                condition=Q(primera_entrada__isnull=True)
+                | Q(ultima_salida__isnull=True)
+                | Q(ultima_salida__gte=F("primera_entrada")),
+                name="ck_asd_salida_gte_entrada",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Trabajador {self.trabajador_id} · {self.fecha:%Y-%m-%d} ({self.estado_id})"
+
+
+# ----------------------------------------------------------------------
+# HU-06 · SolicitudPermiso y HoraExtra
+# ----------------------------------------------------------------------
+class EstadoFlujo(models.TextChoices):
+    """Estados de flujo de aprobación (E5T_SOLICITUD_PERMISO y E5T_HORA_EXTRA)."""
+
+    PENDIENTE = "PEN", "Pendiente"
+    APROBADA = "APR", "Aprobada"
+    RECHAZADA = "REC", "Rechazada"
+    ANULADA = "ANU", "Anulada"
+
+
+class SolicitudPermiso(AuditoriaModel):
+    """E5T_SOLICITUD_PERMISO · Permisos, vacaciones, licencias y justificaciones (tabla asistencia.solicitud_permiso).
+
+    Inicia en `PEN`; solo puede transicionar una vez a un estado final (`APR`, `REC` o `ANU`).
+    """
+
+    MOTIVO_MAX = 500
+    SUSTENTO_MAX = 200
+    OBSERVACION_RES_MAX = 300
+
+    id = models.BigAutoField(primary_key=True, db_column="solicitud_id")
+    empresa_id = models.BigIntegerField()
+    trabajador_id = models.BigIntegerField()
+    tipo_permiso = models.ForeignKey(
+        TipoPermiso,
+        on_delete=models.PROTECT,
+        related_name="solicitudes",
+        db_column="tipo_permiso",
+    )
+    fecha_inicio = models.DateField()
+    fecha_fin = models.DateField()
+    motivo = models.CharField(max_length=500)
+    sustento_ref = models.CharField(max_length=200, null=True, blank=True)
+    estado = models.CharField(
+        max_length=3, choices=EstadoFlujo.choices, default=EstadoFlujo.PENDIENTE
+    )
+    resuelto_por = models.CharField(max_length=128, null=True, blank=True)
+    resuelto_en = models.DateTimeField(null=True, blank=True)
+    observacion_resolucion = models.CharField(max_length=300, null=True, blank=True)
+
+    class Meta:
+        db_table = 'asistencia"."solicitud_permiso'
+        ordering = ["-creado_en", "-id"]
+        indexes = [
+            models.Index(
+                fields=["trabajador_id", "estado", "fecha_inicio"],
+                name="ix_sol_perm_trab_est_fec",
+            ),
+            models.Index(
+                fields=["empresa_id", "estado"],
+                name="ix_sol_perm_emp_est",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(fecha_fin__gte=F("fecha_inicio")),
+                name="ck_sol_permiso_fechas",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["PEN", "APR", "REC", "ANU"]),
+                name="ck_sol_permiso_estado",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Solicitud {self.pk} · Trabajador {self.trabajador_id} · {self.tipo_permiso_id} ({self.estado})"
+
+
+class HoraExtra(AuditoriaModel):
+    """E5T_HORA_EXTRA · Trabajo adicional sujeto a aprobación (tabla asistencia.hora_extra).
+
+    Solo los registros en estado `APR` se suman a `minutos_extra` en `asistencia_diaria`.
+    """
+
+    MINUTOS_MIN = 1
+    MINUTOS_MAX = 1440
+    MOTIVO_MAX = 300
+
+    id = models.BigAutoField(primary_key=True, db_column="hora_extra_id")
+    empresa_id = models.BigIntegerField()
+    trabajador_id = models.BigIntegerField()
+    fecha = models.DateField()
+    minutos = models.PositiveSmallIntegerField()
+    motivo = models.CharField(max_length=300)
+    estado = models.CharField(
+        max_length=3, choices=EstadoFlujo.choices, default=EstadoFlujo.PENDIENTE
+    )
+    resuelto_por = models.CharField(max_length=128, null=True, blank=True)
+    resuelto_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'asistencia"."hora_extra'
+        ordering = ["-fecha", "-id"]
+        indexes = [
+            models.Index(
+                fields=["trabajador_id", "fecha", "estado"],
+                name="ix_hora_extra_trab_fec_est",
+            ),
+            models.Index(
+                fields=["empresa_id", "estado"],
+                name="ix_hora_extra_emp_est",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(minutos__gte=1) & Q(minutos__lte=1440),
+                name="ck_hora_extra_minutos_1_1440",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["PEN", "APR", "REC", "ANU"]),
+                name="ck_hora_extra_estado",
+            ),
+        ]
+
+    def __str__(self):
+        return f"HoraExtra {self.pk} · Trabajador {self.trabajador_id} · {self.fecha:%Y-%m-%d} ({self.minutos} min, {self.estado})"

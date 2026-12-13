@@ -5,6 +5,7 @@ import { SesionProvider } from '@/context/SesionContext'
 import { PaginaConsulta } from '@/pages/consulta/PaginaConsulta'
 import { PaginaMarcar } from '@/pages/marcar/PaginaMarcar'
 import { PaginaNoEncontrada } from '@/pages/PaginaNoEncontrada'
+import { PaginaDispositivos } from '@/pages/dispositivos/PaginaDispositivos'
 import { PaginaTurnos } from '@/pages/turnos/PaginaTurnos'
 
 export default function App() {
@@ -15,6 +16,7 @@ export default function App() {
           <Route element={<AppLayout />}>
             <Route index element={<Navigate to="/turnos" replace />} />
             <Route path="turnos" element={<PaginaTurnos />} />
+            <Route path="dispositivos" element={<PaginaDispositivos />} />
             <Route path="marcar" element={<PaginaMarcar />} />
             <Route path="consulta" element={<PaginaConsulta />} />
             <Route path="*" element={<PaginaNoEncontrada />} />

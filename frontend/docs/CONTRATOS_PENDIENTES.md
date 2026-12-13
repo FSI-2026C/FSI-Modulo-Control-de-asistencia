@@ -159,3 +159,11 @@ Ninguna pantalla cambia: solo la capa `src/services/`.
 - Los contratos de marcaciones y trabajadores siguen sin verificar contra sus APIs reales.
 - El comportamiento con autenticación real.
 - Las pruebas automáticas del frontend validan el cliente HTTP con `fetch` simulado y los servicios de demostración; **no** prueban por sí solas el backend. La verificación manual de Turnos y las pruebas del backend se registran por separado.
+
+## 7. HU-04 a HU-07 implementadas con contratos provisionales
+
+- Trabajadores: `GET /api/asistencia/trabajadores/`, respuesta `{id, nombre_completo, ...}`. El frontend usa `/trabajadores/` por defecto y mantiene `VITE_API_RUTA_TRABAJADORES` como override.
+- Dispositivos: `GET/POST /api/asistencia/dispositivos/`, `PATCH /{id}/`, `DELETE /{id}/` (baja lógica). La pantalla `/dispositivos` usa el mismo contrato en Demo y API.
+- La marcación permite método MOV con coordenadas del navegador o QRC con `QR-01` simulado. En API se usan `MOV-01` y `QR-01`; en Demo se simulan los mismos códigos.
+- Los encabezados `X-Empresa-ID`, `X-Trabajador` y `X-Perfil: RRHH` son únicamente un mecanismo temporal de pruebas. No reemplazan la autenticación ni autorización de producción.
+- El formato de Planillas y Contabilidad está documentado como SIMULADO en `docs/planillas/formato-entrega-planillas-contabilidad.md` y su libro de ejemplo acompaña el documento.

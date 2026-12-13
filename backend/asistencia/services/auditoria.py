@@ -36,3 +36,12 @@ def obtener_ip_origen(request) -> str | None:
     reenviada = (request.META.get("HTTP_X_FORWARDED_FOR") or "").split(",")[0].strip()
     ip = reenviada or (request.META.get("REMOTE_ADDR") or "").strip()
     return ip[:45] or None
+
+
+def registrar_cambio(*, empresa_id, entidad, entidad_id, accion, actor, detalle=None):
+    """Inserta una entrada inmutable en la bitácora de cambios."""
+    from core.models import BitacoraCambio
+    return BitacoraCambio.objects.create(
+        empresa_id=empresa_id, entidad=entidad, entidad_id=str(entidad_id),
+        accion=accion, actor=actor, detalle=detalle or {},
+    )

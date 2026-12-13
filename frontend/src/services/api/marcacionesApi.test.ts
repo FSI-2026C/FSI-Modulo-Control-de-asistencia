@@ -39,6 +39,20 @@ describe('marcacionesApi.registrar', () => {
     expect(Object.keys(cuerpo).some((clave) => /fecha|hora|time/i.test(clave))).toBe(false)
   })
 
+  it('HU-66: registra el método móvil con coordenadas y su dispositivo dedicado', async () => {
+    const servicio = await cargarServicio('')
+    await servicio.registrar(4, { tipo: 'ENT', metodo: 'MOV', latitud: -16.4, longitud: -71.5 })
+    const cuerpo = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)) as Record<string, unknown>
+    expect(cuerpo).toMatchObject({ dispositivo: 'MOV-01', latitud: -16.4, longitud: -71.5 })
+  })
+
+  it('HU-66: registra el método QR simulado con QR-01', async () => {
+    const servicio = await cargarServicio('')
+    await servicio.registrar(4, { tipo: 'SAL', metodo: 'QRC' })
+    const cuerpo = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)) as Record<string, unknown>
+    expect(cuerpo.dispositivo).toBe('QR-01')
+  })
+
   it('devuelve la hora que fijó el servidor, sin modificarla', async () => {
     const servicio = await cargarServicio('DISP-TEST')
     const marcacion = await servicio.registrar(4, { tipo: 'ENT' })
