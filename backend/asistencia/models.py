@@ -469,7 +469,7 @@ class BitacoraCambio(models.Model):
             ),
             models.CheckConstraint(
                 condition=~Q(entidad=""), name="ck_bitacora_cambio_entidad_no_vacia"
-            ),
+            )
         ]
 
     def __str__(self):
@@ -482,3 +482,102 @@ class BitacoraCambio(models.Model):
 
     def delete(self, *args, **kwargs):
         raise BitacoraInmutableError("bitacora_cambio solo permite insertar y leer.")
+# HU-04 · Configuración y operación de horarios: Feriado y AsignacionTurno
+# ----------------------------------------------------------------------
+class Feriado(AuditoriaModel):
+    """E5M_FERIADO · Calendario de feriados generales o por sede (tabla asistencia.feriado).
+
+    `establecimiento_id` nulo indica que el feriado aplica a toda la empresa;
+    con valor aplica únicamente a esa sede. Baja lógica (`estado = I`).
+    """
+
+    DESCRIPCION_MAX = 150
+
+    id = models.AutoField(primary_key=True, db_column="feriado_id")
+    empresa_id = models.BigIntegerField()
+    establecimiento_id = models.BigIntegerField(null=True, blank=True)
+    fecha = models.DateField()
+    descripcion = models.CharField(max_length=150)
+    estado = models.CharField(
+        max_length=1, choices=Estado.choices, default=Estado.ACTIVO
+    )
+    
+    @property
+    def activo(self) -> bool:
+        return self.estado == Estado.ACTIVO
+
+    class Meta:
+        db_table = 'asistencia"."feriado'
+        ordering = ["fecha", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["empresa_id", "fecha"],
+                condition=Q(estado="A", establecimiento_id__isnull=True),
+                name="uq_feriado_emp_fecha_general_act",
+            ),
+            models.UniqueConstraint(
+                fields=["empresa_id", "establecimiento_id", "fecha"],
+                condition=Q(estado="A", establecimiento_id__isnull=False),
+                name="uq_feriado_emp_sede_fecha_act",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["A", "I"]),
+                name="ck_feriado_estado_ai",
+            ),
+        ]
+
+
+class AsignacionTurno(AuditoriaModel):
+    """E5T_ASIGNACION_TURNO · Vigencia e historial de turnos por trabajador (tabla asistencia.asignacion_turno).
+
+    No se sobreescribe ni se borra físicamente: al cambiar de turno se cierra la
+    vigencia anterior (`fecha_fin = nueva.fecha_inicio - 1 día`, `estado = I`) y
+    se inserta una nueva fila activa conservando el historial (CA-05 de HU-04).
+    """
+
+    id = models.BigAutoField(primary_key=True, db_column="asignacion_id")
+    empresa_id = models.BigIntegerField()
+    trabajador_id = models.BigIntegerField()
+    turno = models.ForeignKey(
+        Turno,
+        on_delete=models.PROTECT,
+        related_name="asignaciones",
+        db_column="turno_id",
+    )
+    fecha_inicio = models.DateField()
+    fecha_fin = models.DateField(null=True, blank=True)
+    estado = models.CharField(
+        max_length=1, choices=Estado.choices, default=Estado.ACTIVO
+    )
+
+    class Meta:
+        db_table = 'asistencia"."asignacion_turno'
+        ordering = ["-fecha_inicio", "-id"]
+        indexes = [
+            models.Index(
+                fields=["trabajador_id", "fecha_inicio"],
+                name="ix_asig_turno_trab_fec_ini",
+            ),
+            models.Index(
+                fields=["empresa_id", "trabajador_id"],
+                name="ix_asig_turno_emp_trab",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(fecha_fin__isnull=True) | Q(fecha_fin__gte=F("fecha_inicio")),
+                name="ck_asignacion_turno_rango_fechas",
+            ),
+            models.CheckConstraint(
+                condition=Q(estado__in=["A", "I"]),
+                name="ck_asignacion_turno_estado_ai",
+            ),
+        ]
+
+    def __str__(self):
+        fin = f"{self.fecha_fin:%Y-%m-%d}" if self.fecha_fin else "vigente"
+        return f"Trabajador {self.trabajador_id} → Turno {self.turno_id} ({self.fecha_inicio:%Y-%m-%d}..{fin})"
+
+    @property
+    def activo(self) -> bool:
+        return self.estado == Estado.ACTIVO
