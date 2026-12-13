@@ -8,13 +8,17 @@ Las reglas de persistencia viven en `asistencia.services`.
 """
 from collections import Counter
 
+import re
+
 from rest_framework import serializers
 
-from asistencia.models import Marcacion, SiNo, Turno, TurnoDia
+from asistencia.models import BitacoraCambio, Dispositivo, Estado, Marcacion, SiNo, Turno, TurnoDia
+from asistencia.services import dispositivos as servicio_dispositivos
 from asistencia.services import marcaciones as servicio_marcaciones
+from asistencia.services import personal as servicio_personal
 from asistencia.services import turnos as servicio_turnos
 from asistencia.validators import validar_texto_libre
-from core.models import Trabajador
+from core.models import Establecimiento, Trabajador
 
 NOMBRES_DIA = {
     1: "lunes",
@@ -383,3 +387,217 @@ class MarcacionSerializer(serializers.ModelSerializer):
         datos["tipo_marcacion"] = marcacion.tipo_marcacion_id
         datos["dispositivo"] = marcacion.dispositivo.codigo
         return datos
+
+
+# ======================================================================
+# HU-04 · Trabajadores (datos de Personal: hoy SIMULADOS)
+# ======================================================================
+class TrabajadorSerializer(serializers.ModelSerializer):
+    """Trabajador con su sede, centro de costo, rol y jefe directo (solo lectura)."""
+
+    nombre_completo = serializers.CharField(source="apellidos_nombres", read_only=True)
+    establecimiento_nombre = serializers.SerializerMethodField()
+    centro_costo_codigo = serializers.SerializerMethodField()
+    centro_costo_descripcion = serializers.SerializerMethodField()
+    rol = serializers.SerializerMethodField(help_text="Código del rol: TRB, JEF o RRH.")
+    rol_nombre = serializers.SerializerMethodField()
+    jefe_directo_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Trabajador
+        fields = [
+            "id",
+            "empresa_id",
+            "codigo",
+            "tipo_documento",
+            "numero_documento",
+            "nombre_completo",
+            "fecha_ingreso",
+            "fecha_cese",
+            "activo",
+            "establecimiento_id",
+            "establecimiento_nombre",
+            "centro_costo_id",
+            "centro_costo_codigo",
+            "centro_costo_descripcion",
+            "rol",
+            "rol_nombre",
+            "jefe_directo_id",
+            "jefe_directo_nombre",
+        ]
+        read_only_fields = fields
+
+    def get_establecimiento_nombre(self, t) -> str | None:
+        return t.establecimiento.nombre if t.establecimiento_id else None
+
+    def get_centro_costo_codigo(self, t) -> str | None:
+        return t.centro_costo.codigo if t.centro_costo_id else None
+
+    def get_centro_costo_descripcion(self, t) -> str | None:
+        return t.centro_costo.descripcion if t.centro_costo_id else None
+
+    def get_rol(self, t) -> str | None:
+        return t.rol.codigo if t.rol_id else None
+
+    def get_rol_nombre(self, t) -> str | None:
+        return t.rol.nombre if t.rol_id else None
+
+    def get_jefe_directo_nombre(self, t) -> str | None:
+        return t.jefe_directo.apellidos_nombres if t.jefe_directo_id else None
+
+
+# ======================================================================
+# Issue #65 · Dispositivos (puntos de marcación)
+# ======================================================================
+PATRON_CODIGO_DISPOSITIVO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class DispositivoSerializer(serializers.ModelSerializer):
+    """Dispositivo de marcación. La empresa sale de la sesión, no del cuerpo."""
+
+    codigo = serializers.CharField(
+        max_length=64,
+        validators=[validar_texto_libre],
+        help_text="Identificador que el dispositivo envía en cada marcación. Único por empresa; "
+        "letras, números, punto, guion y guion bajo.",
+    )
+    nombre = serializers.CharField(max_length=100, validators=[validar_texto_libre])
+    tipo_dispositivo = serializers.CharField(
+        source="tipo_dispositivo_id",
+        max_length=3,
+        help_text="Método de marcación: WEB, MOV (con ubicación), QRC o MAN.",
+    )
+    tipo_dispositivo_nombre = serializers.CharField(
+        source="tipo_dispositivo.descripcion", read_only=True
+    )
+    requiere_ubicacion = serializers.SerializerMethodField(
+        help_text="S si el método exige coordenadas al marcar (móvil)."
+    )
+    establecimiento_id = serializers.IntegerField(min_value=1, help_text="Sede donde está el dispositivo.")
+    establecimiento_nombre = serializers.SerializerMethodField()
+    estado = serializers.ChoiceField(
+        choices=Estado.choices,
+        required=False,
+        help_text="A = activo, I = dado de baja. La baja también se hace con DELETE.",
+    )
+    tiene_marcaciones = serializers.SerializerMethodField(
+        help_text="Si ya registró marcaciones, su código y su tipo no pueden cambiar."
+    )
+
+    class Meta:
+        model = Dispositivo
+        fields = [
+            "id",
+            "empresa_id",
+            "establecimiento_id",
+            "establecimiento_nombre",
+            "tipo_dispositivo",
+            "tipo_dispositivo_nombre",
+            "requiere_ubicacion",
+            "codigo",
+            "nombre",
+            "estado",
+            "tiene_marcaciones",
+            "creado_en",
+            "creado_por",
+            "actualizado_en",
+            "actualizado_por",
+        ]
+        read_only_fields = ["id", "empresa_id", "creado_en", "creado_por", "actualizado_en", "actualizado_por"]
+        validators = []
+
+    # ------------------------------------------------------------------
+    # Validaciones por campo
+    # ------------------------------------------------------------------
+    def validate_codigo(self, valor: str) -> str:
+        valor = valor.strip()
+        if not valor:
+            raise serializers.ValidationError("El código del dispositivo no puede estar vacío.")
+        if not PATRON_CODIGO_DISPOSITIVO.match(valor):
+            raise serializers.ValidationError(
+                "El código solo admite letras, números, punto, guion y guion bajo, y debe empezar con letra o número."
+            )
+        excluir = self.instance.pk if self.instance is not None else None
+        servicio_dispositivos.verificar_codigo_unico(self.context["empresa_id"], valor, excluir)
+        return valor
+
+    def validate_nombre(self, valor: str) -> str:
+        valor = valor.strip()
+        if not valor:
+            raise serializers.ValidationError("El nombre del dispositivo no puede estar vacío.")
+        return valor
+
+    def validate_tipo_dispositivo(self, valor: str) -> str:
+        return servicio_dispositivos.resolver_tipo(valor.strip().upper()).codigo
+
+    def validate_establecimiento_id(self, valor: int) -> int:
+        actual = self.instance.establecimiento_id if self.instance is not None else None
+        if valor != actual:
+            servicio_personal.resolver_establecimiento(valor)
+        return valor
+
+    # ------------------------------------------------------------------
+    # Validaciones cruzadas
+    # ------------------------------------------------------------------
+    def validate(self, datos: dict) -> dict:
+        if self.instance is not None and servicio_dispositivos.tiene_marcaciones(self.instance):
+            errores = {}
+            if "codigo" in datos and datos["codigo"] != self.instance.codigo:
+                errores["codigo"] = [
+                    "No se puede cambiar el código de un dispositivo que ya registró marcaciones. "
+                    "Cree otro dispositivo y dé de baja este."
+                ]
+            if "tipo_dispositivo_id" in datos and datos["tipo_dispositivo_id"] != self.instance.tipo_dispositivo_id:
+                errores["tipo_dispositivo"] = [
+                    "No se puede cambiar el tipo de un dispositivo que ya registró marcaciones."
+                ]
+            if errores:
+                raise serializers.ValidationError(errores)
+        return datos
+
+    # ------------------------------------------------------------------
+    # Persistencia (delegada a la capa de servicios)
+    # ------------------------------------------------------------------
+    def create(self, validated_data: dict) -> Dispositivo:
+        actor = validated_data.pop("actor", "sistema")
+        return servicio_dispositivos.crear(validated_data, self.context["empresa_id"], actor)
+
+    def update(self, instance: Dispositivo, validated_data: dict) -> Dispositivo:
+        actor = validated_data.pop("actor", "sistema")
+        return servicio_dispositivos.actualizar(instance, validated_data, actor)
+
+    # ------------------------------------------------------------------
+    # Representación
+    # ------------------------------------------------------------------
+    def get_requiere_ubicacion(self, dispositivo: Dispositivo) -> str:
+        return dispositivo.tipo_dispositivo.requiere_ubicacion
+
+    def get_establecimiento_nombre(self, dispositivo: Dispositivo) -> str | None:
+        cache = self.context.setdefault("_nombres_sedes", {})
+        if dispositivo.establecimiento_id not in cache:
+            cache.update(servicio_personal.nombres_sedes([dispositivo.establecimiento_id]))
+            cache.setdefault(dispositivo.establecimiento_id, None)
+        return cache[dispositivo.establecimiento_id]
+
+    def get_tiene_marcaciones(self, dispositivo: Dispositivo) -> bool:
+        anotado = getattr(dispositivo, "tiene_marcaciones", None)
+        if anotado is not None:
+            return bool(anotado)
+        return servicio_dispositivos.tiene_marcaciones(dispositivo)
+
+
+# ======================================================================
+# HU-06 · Bitácora de cambios (solo lectura)
+# ======================================================================
+class BitacoraCambioSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BitacoraCambio
+        fields = ["id", "empresa_id", "entidad", "entidad_id", "accion", "detalle", "creado_en", "creado_por"]
+        read_only_fields = fields
+
+
+class SedeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Establecimiento
+        fields = ["id", "codigo_anexo", "nombre", "direccion"]
+        read_only_fields = fields

@@ -157,3 +157,35 @@ export const IconoBuscar = (p: Props) => (
     <path d="M16 16l4.5 4.5" />
   </Base>
 )
+
+export const IconoDispositivos = (p: Props) => (
+  <Base {...p}>
+    <rect x="3" y="4.5" width="13" height="9.5" rx="1.75" />
+    <path d="M7 17.5h5M9.5 14v3.5" />
+    <rect x="17.5" y="9" width="4" height="9.5" rx="1.25" />
+  </Base>
+)
+
+export const IconoWeb = (p: Props) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5S9.6 5.9 12 3.5Z" />
+  </Base>
+)
+
+export const IconoMovil = (p: Props) => (
+  <Base {...p}>
+    <rect x="6.5" y="2.75" width="11" height="18.5" rx="2.25" />
+    <path d="M12 8.2a2.2 2.2 0 0 1 2.2 2.2c0 1.6-2.2 3.6-2.2 3.6s-2.2-2-2.2-3.6A2.2 2.2 0 0 1 12 8.2Z" />
+    <path d="M10.5 18.2h3" />
+  </Base>
+)
+
+export const IconoQr = (p: Props) => (
+  <Base {...p}>
+    <rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1" />
+    <rect x="14" y="3.5" width="6.5" height="6.5" rx="1" />
+    <rect x="3.5" y="14" width="6.5" height="6.5" rx="1" />
+    <path d="M14 14h2.5v2.5H14zM18 18h2.5M18 14v1.5M14 20.5v-1.5" />
+  </Base>
+)

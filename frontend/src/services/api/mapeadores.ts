@@ -1,4 +1,12 @@
 import type { Pagina, Trabajador } from '@/types/comun'
+import type {
+  DatosDispositivo,
+  Dispositivo,
+  DispositivoDto,
+  DispositivoEscrituraDto,
+  Sede,
+  SedeDto,
+} from '@/types/dispositivos'
 import type { Marcacion, MarcacionDto } from '@/types/marcaciones'
 import type {
   DatosTurno,
@@ -79,9 +87,41 @@ export function aMarcacion(dto: MarcacionDto): Marcacion {
     trabajadorId: dto.trabajador,
     trabajadorNombre: dto.trabajador_nombre ?? null,
     dispositivo: dto.dispositivo ?? null,
+    metodo: dto.tipo_dispositivo ?? undefined,
     esManual: aBooleano(dto.es_manual),
     observacion: dto.observacion ?? null,
   }
+}
+
+export function aDispositivo(dto: DispositivoDto): Dispositivo {
+  return {
+    id: dto.id,
+    codigo: dto.codigo,
+    nombre: dto.nombre,
+    tipo: dto.tipo_dispositivo,
+    tipoNombre: dto.tipo_dispositivo_nombre ?? dto.tipo_dispositivo,
+    requiereUbicacion: aBooleano(dto.requiere_ubicacion) || dto.tipo_dispositivo === 'MOV',
+    establecimientoId: dto.establecimiento_id,
+    establecimientoNombre: dto.establecimiento_nombre ?? null,
+    estado: dto.estado,
+    tieneMarcaciones: dto.tiene_marcaciones === true,
+    creadoEn: dto.creado_en ?? null,
+    actualizadoEn: dto.actualizado_en ?? null,
+  }
+}
+
+/** La empresa no se envía: la API la toma de la sesión. */
+export function aDispositivoEscrituraDto(datos: DatosDispositivo): DispositivoEscrituraDto {
+  return {
+    codigo: datos.codigo,
+    nombre: datos.nombre,
+    tipo_dispositivo: datos.tipo,
+    establecimiento_id: datos.establecimientoId,
+  }
+}
+
+export function aSede(dto: SedeDto): Sede {
+  return { id: dto.id, nombre: dto.nombre, codigo: dto.codigo_anexo }
 }
 
 export interface TrabajadorDto {

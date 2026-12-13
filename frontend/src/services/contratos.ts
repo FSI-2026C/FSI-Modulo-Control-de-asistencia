@@ -1,4 +1,5 @@
 import type { Pagina, PerfilSesion, Trabajador } from '@/types/comun'
+import type { DatosDispositivo, Dispositivo, Sede } from '@/types/dispositivos'
 import type { ConsultaMarcaciones, Marcacion, NuevaMarcacion } from '@/types/marcaciones'
 import type { DatosTurno, FiltroEstadoTurno, Turno } from '@/types/turnos'
 
@@ -28,6 +29,17 @@ export interface MarcacionesServicio {
   consultar(consulta: ConsultaMarcaciones, senal?: AbortSignal): Promise<Pagina<Marcacion>>
 }
 
+export interface DispositivosServicio {
+  /** Puntos de marcación de la empresa. Los puede listar cualquier persona; solo RR. HH. los modifica. */
+  listar(filtro: FiltroEstadoTurno, senal?: AbortSignal): Promise<Dispositivo[]>
+  crear(datos: DatosDispositivo): Promise<Dispositivo>
+  actualizar(id: number, datos: DatosDispositivo): Promise<Dispositivo>
+  /** Baja lógica: el dispositivo pasa a estado "I", no se elimina. */
+  darDeBaja(id: number): Promise<void>
+  /** Sedes para el formulario. */
+  listarSedes(senal?: AbortSignal): Promise<Sede[]>
+}
+
 export interface TrabajadoresServicio {
   /** Catálogo para el filtro de RR. HH. */
   listar(senal?: AbortSignal): Promise<Trabajador[]>
@@ -40,6 +52,7 @@ export interface SesionServicio {
 export interface Servicios {
   turnos: TurnosServicio
   marcaciones: MarcacionesServicio
+  dispositivos: DispositivosServicio
   trabajadores: TrabajadoresServicio
   sesion: SesionServicio
 }

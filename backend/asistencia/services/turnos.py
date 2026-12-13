@@ -6,7 +6,23 @@ de turnos y sus días, siempre dentro de una transacción y con auditoría.
 from django.db import transaction
 from django.utils import timezone
 
-from asistencia.models import Estado, Turno, TurnoDia
+from asistencia.models import BitacoraCambio, Estado, Turno, TurnoDia
+from asistencia.services import bitacora
+
+
+CAMPOS_BITACORA = (
+    "nombre", "hora_entrada", "hora_salida", "tolerancia_min",
+    "refrigerio_min", "cruza_medianoche", "estado",
+)
+
+
+def _instantanea(turno: Turno) -> dict:
+    """Valores del turno que se comparan y se guardan en la bitácora."""
+    valores = {campo: getattr(turno, campo) for campo in CAMPOS_BITACORA}
+    valores["dias_laborables"] = [
+        d.dia_semana for d in turno.dias_activos() if d.laborable == "S"
+    ] if turno.pk else []
+    return valores
 
 
 def _marcar_actualizado(instancia, actor: str) -> None:
@@ -62,6 +78,9 @@ def crear_turno(datos: dict, dias: list[dict] | None, actor: str) -> Turno:
     )
     if dias:
         _sincronizar_dias(turno, dias, actor)
+    bitacora.registrar_creacion(
+        turno.empresa_id, BitacoraCambio.ENTIDAD_TURNO, turno.pk, _instantanea(turno), actor
+    )
     return turno
 
 
@@ -70,12 +89,16 @@ def actualizar_turno(
     turno: Turno, datos: dict, dias: list[dict] | None, actor: str
 ) -> Turno:
     """CA-06: actualiza campos, completa actualizado_en/por y conserva el id."""
+    antes = _instantanea(turno)
     for campo, valor in datos.items():
         setattr(turno, campo, valor)
     _marcar_actualizado(turno, actor)
     turno.save()
     if dias is not None:
         _sincronizar_dias(turno, dias, actor)
+    bitacora.registrar_modificacion(
+        turno.empresa_id, BitacoraCambio.ENTIDAD_TURNO, turno.pk, antes, _instantanea(turno), actor
+    )
     return turno
 
 
@@ -87,4 +110,5 @@ def dar_de_baja_turno(turno: Turno, actor: str) -> Turno:
     turno.estado = Estado.INACTIVO
     _marcar_actualizado(turno, actor)
     turno.save(update_fields=["estado", "actualizado_en", "actualizado_por"])
+    bitacora.registrar_baja(turno.empresa_id, BitacoraCambio.ENTIDAD_TURNO, turno.pk, actor)
     return turno

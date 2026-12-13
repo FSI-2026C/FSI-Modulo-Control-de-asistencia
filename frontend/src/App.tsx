@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AvisosProvider } from '@/context/AvisosContext'
 import { SesionProvider } from '@/context/SesionContext'
+import { PaginaDispositivos } from '@/pages/dispositivos/PaginaDispositivos'
 import { PaginaConsulta } from '@/pages/consulta/PaginaConsulta'
 import { PaginaMarcar } from '@/pages/marcar/PaginaMarcar'
 import { PaginaNoEncontrada } from '@/pages/PaginaNoEncontrada'
@@ -17,6 +18,7 @@ export default function App() {
             <Route path="turnos" element={<PaginaTurnos />} />
             <Route path="marcar" element={<PaginaMarcar />} />
             <Route path="consulta" element={<PaginaConsulta />} />
+            <Route path="dispositivos" element={<PaginaDispositivos />} />
             <Route path="*" element={<PaginaNoEncontrada />} />
           </Route>
         </Routes>

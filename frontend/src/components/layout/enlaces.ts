@@ -1,5 +1,5 @@
 import type { ComponentType, SVGProps } from 'react'
-import { IconoConsulta, IconoMarcar, IconoTurnos } from '@/components/ui/Iconos'
+import { IconoConsulta, IconoDispositivos, IconoMarcar, IconoTurnos } from '@/components/ui/Iconos'
 
 export interface EnlaceNavegacion {
   ruta: string
@@ -12,4 +12,5 @@ export const ENLACES: readonly EnlaceNavegacion[] = [
   { ruta: '/turnos', texto: 'Turnos', icono: IconoTurnos },
   { ruta: '/marcar', texto: 'Marcar', icono: IconoMarcar },
   { ruta: '/consulta', texto: 'Consulta', icono: IconoConsulta },
+  { ruta: '/dispositivos', texto: 'Dispositivos', icono: IconoDispositivos },
 ]

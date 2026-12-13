@@ -3,7 +3,7 @@ import { Insignia } from '@/components/ui/Insignia'
 import { esModoDemo } from '@/config/entorno'
 import type { Marcacion } from '@/types/marcaciones'
 import { aFechaHoraLima } from '@/utils/fechas'
-import { nombreTipoMarcacion } from '@/utils/textos'
+import { nombreMetodo, nombreTipoMarcacion } from '@/utils/textos'
 
 interface Props {
   ultima: Marcacion | null
@@ -39,6 +39,7 @@ export function PanelResultado({ ultima, historial }: Props) {
           <p className="mt-2 text-petroleo-100">{hora.fechaLarga}</p>
           <p className="mt-4 border-t border-white/15 pt-3 text-sm text-petroleo-200">
             Hora de Lima (America/Lima), fijada por el servidor.
+            {ultima.metodo && <> Método: {nombreMetodo(ultima.metodo)}.</>}
           </p>
           {esModoDemo && (
             <p className="mt-2 text-sm text-ambar-200">

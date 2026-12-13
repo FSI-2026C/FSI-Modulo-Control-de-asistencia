@@ -4,14 +4,17 @@
 ```
 backend/
   config/                  # settings, urls
-  core/                    # entidades compartidas provisionales (trabajador, establecimiento, centro_costo)
+  core/                    # entidades compartidas provisionales (trabajador, establecimiento, centro_costo, rol)
+    simulados/             # datos EXTERNOS SIMULADOS (personal, sedes, feriados): se reemplazan sin tocar asistencia/
   asistencia/
     models.py              # tablas del módulo
     serializers.py         # validación de entrada/salida (HTTP 400 con errores legibles)
     views.py               # ViewSets: solo orquestan la petición
-    services/              # reglas de negocio (turnos, marcaciones, consulta, perfil, auditoría)
+    services/              # reglas de negocio (turnos, marcaciones, consulta, perfil, auditoría, acceso por empresa,
+                           #   dispositivos, bitácora de cambios; personal.py es el único punto que lee datos de otros módulos)
+    simulados/             # mes de marcaciones SIMULADO (plan, generador, carga)
     paginacion.py          # paginación de la consulta de marcaciones
-    management/commands/   # cargar_datos_prueba
+    management/commands/   # cargar_datos_prueba, cargar_mes_simulado
     urls.py
   tests/                   # pytest
 ```

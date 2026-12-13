@@ -15,12 +15,23 @@ export interface OpcionesSolicitud {
 }
 
 /**
- * PENDIENTE: el mecanismo de autenticación aún no está definido (sesión con cookie, token, etc.).
- * Cuando backend lo defina, los encabezados se agregan aquí y en ningún otro lugar.
+ * IDENTIDAD PROVISIONAL (solo pruebas locales, mientras Arquitectura no defina el login): el backend
+ * identifica a quien hace la petición con las cabeceras X-Empresa, X-Trabajador, X-Perfil y X-Usuario
+ * (ver README, «Identidad provisional»). Salen de las variables VITE_PRUEBA_* y solo en modo api.
+ * Cuando exista autenticación real, los encabezados se cambian aquí y en ningún otro lugar.
  * Nunca se deben escribir claves o tokens fijos en el código.
  */
-function encabezadosDeAutenticacion(): Record<string, string> {
-  return {}
+export function encabezadosDeAutenticacion(): Record<string, string> {
+  if (entorno.modo !== 'api') return {}
+  const { trabajadorId, esRrhh } = entorno.perfilPrueba
+  const encabezados: Record<string, string> = {}
+  if (entorno.empresaPruebaId) encabezados['X-Empresa'] = String(entorno.empresaPruebaId)
+  if (trabajadorId !== null) {
+    encabezados['X-Trabajador'] = String(trabajadorId)
+    encabezados['X-Usuario'] = `trabajador-${trabajadorId}`
+  }
+  if (esRrhh) encabezados['X-Perfil'] = 'RRHH'
+  return encabezados
 }
 
 export function construirUrl(ruta: string, parametros?: Record<string, ValorParametro>): string {

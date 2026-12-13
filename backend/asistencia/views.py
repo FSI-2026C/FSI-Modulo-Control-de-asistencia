@@ -14,16 +14,31 @@ from drf_spectacular.utils import (
     extend_schema_view,
 )
 from rest_framework import mixins, status, viewsets
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
 
-from asistencia.models import Estado, Marcacion, Turno
+from django.db.models import Exists, OuterRef
+
+from asistencia.models import BitacoraCambio, Dispositivo, Estado, Marcacion, Turno
 from asistencia.paginacion import PaginacionMarcaciones
-from asistencia.serializers import MarcacionSerializer, TurnoSerializer
+from asistencia.serializers import (
+    BitacoraCambioSerializer,
+    DispositivoSerializer,
+    MarcacionSerializer,
+    SedeSerializer,
+    TrabajadorSerializer,
+    TurnoSerializer,
+)
+from asistencia.services import acceso as servicio_acceso
+from asistencia.services import bitacora as servicio_bitacora
 from asistencia.services import consulta as servicio_consulta
+from asistencia.services import dispositivos as servicio_dispositivos
+from asistencia.services import personal as servicio_personal
 from asistencia.services import turnos as servicio_turnos
 from asistencia.services.auditoria import obtener_actor, obtener_ip_origen
 from asistencia.services.perfil import obtener_perfil
+from core.models import Trabajador
 
 FILTRO_ESTADO_TODOS = "todos"
 VALORES_FILTRO_ESTADO = (Estado.ACTIVO.value, Estado.INACTIVO.value, FILTRO_ESTADO_TODOS)
@@ -138,8 +153,11 @@ PARAMETRO_EMPRESA = OpenApiParameter(
     list=extend_schema(
         summary="Listar turnos",
         description=(
-            "Lista los turnos de la empresa. Por defecto solo devuelve los **activos** "
-            "(estado A); los dados de baja se consultan con `?estado=I` o `?estado=todos` (CA-07, CA-08)."
+            "Lista los turnos de **la empresa de la sesión**. Por defecto solo devuelve los **activos** "
+            "(estado A); los dados de baja se consultan con `?estado=I` o `?estado=todos` (CA-07, CA-08).\n\n"
+            "Seguridad (#63): la empresa sale de la sesión (cabeceras provisionales `X-Trabajador` o "
+            "`X-Empresa`). Sin empresa identificada, o pidiendo `empresa_id` de otra empresa, responde 403. "
+            "Detalle, edición y baja de un turno de otra empresa también responden 403."
         ),
         parameters=[PARAMETRO_ESTADO, PARAMETRO_EMPRESA],
         responses={200: TurnoSerializer(many=True), 400: OpenApiResponse(description="Filtro inválido")},
@@ -209,12 +227,30 @@ class TurnoViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
 
     # ------------------------------------------------------------------
+    # Seguridad (issue #63): solo turnos de la empresa de la sesión
+    # ------------------------------------------------------------------
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        self.empresa_sesion = servicio_acceso.empresa_de_la_sesion(obtener_perfil(request))
+
+    def get_object(self):
+        turno = super().get_object()
+        servicio_acceso.verificar_misma_empresa(turno.empresa_id, self.empresa_sesion, "turno")
+        return turno
+
+    def _verificar_empresa_del_cuerpo(self, serializer):
+        empresa = serializer.validated_data.get("empresa_id")
+        if empresa is not None:
+            servicio_acceso.verificar_misma_empresa(empresa, self.empresa_sesion, "turno")
+
+    # ------------------------------------------------------------------
     # Consulta
     # ------------------------------------------------------------------
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.action != "list":
-            # Detalle, edición y baja operan sobre cualquier turno, activo o no.
+            # Detalle, edición y baja operan sobre cualquier turno, activo o no
+            # (get_object rechaza los de otra empresa).
             return queryset
 
         estado = (self.request.query_params.get("estado") or Estado.ACTIVO.value).strip()
@@ -233,17 +269,19 @@ class TurnoViewSet(viewsets.ModelViewSet):
         if empresa_id not in (None, ""):
             if not empresa_id.isdigit():
                 raise ValidationError({"empresa_id": ["Debe ser un número entero positivo."]})
-            queryset = queryset.filter(empresa_id=int(empresa_id))
+            servicio_acceso.verificar_misma_empresa(int(empresa_id), self.empresa_sesion, "turno")
 
-        return queryset.order_by("nombre")
+        return queryset.filter(empresa_id=self.empresa_sesion).order_by("nombre")
 
     # ------------------------------------------------------------------
     # Escritura (el actor de auditoría viaja al serializer)
     # ------------------------------------------------------------------
     def perform_create(self, serializer):
+        self._verificar_empresa_del_cuerpo(serializer)
         serializer.save(actor=obtener_actor(self.request))
 
     def perform_update(self, serializer):
+        self._verificar_empresa_del_cuerpo(serializer)
         serializer.save(actor=obtener_actor(self.request))
 
     def destroy(self, request, *args, **kwargs):
@@ -456,3 +494,215 @@ class MarcacionViewSet(
             actor=obtener_actor(self.request),
             ip_origen=obtener_ip_origen(self.request),
         )
+
+
+# ======================================================================
+# HU-04 · Trabajadores (datos de Personal, hoy SIMULADOS)
+# ======================================================================
+class TrabajadorViewSet(viewsets.ReadOnlyModelViewSet):
+    """Listado de trabajadores. Endpoint: /api/asistencia/trabajadores/."""
+
+    serializer_class = TrabajadorSerializer
+    pagination_class = None
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        self.perfil = obtener_perfil(request)
+        self.empresa_sesion = servicio_acceso.empresa_de_la_sesion(self.perfil)
+        if not servicio_personal.puede_listar_trabajadores(self.perfil):
+            raise PermissionDenied(
+                "Solo RR.HH. o un jefe directo pueden consultar el listado de trabajadores."
+            )
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Trabajador.objects.none()
+        empresa_param = self.request.query_params.get("empresa_id")
+        if empresa_param not in (None, ""):
+            if not empresa_param.isdigit():
+                raise ValidationError({"empresa_id": ["Debe ser un número entero positivo."]})
+            servicio_acceso.verificar_misma_empresa(int(empresa_param), self.empresa_sesion, "trabajador")
+        return servicio_personal.listar_trabajadores(
+            self.perfil, self.empresa_sesion, self.request.query_params
+        )
+
+
+TrabajadorViewSet = extend_schema_view(
+    list=extend_schema(
+        summary="Listar trabajadores",
+        description=(
+            "Trabajadores de la empresa de la sesión con su sede, centro de costo, rol y jefe directo. "
+            "**Datos SIMULADOS** hasta que Personal publique los reales (`core/simulados`). "
+            "RR.HH. ve a toda la empresa; un jefe directo ve a su equipo; otros perfiles reciben 403. "
+            "Filtros: `activo=true|false`, `buscar` (nombre, código o documento)."
+        ),
+        parameters=[
+            OpenApiParameter("activo", str, OpenApiParameter.QUERY, required=False, enum=["true", "false"]),
+            OpenApiParameter("buscar", str, OpenApiParameter.QUERY, required=False),
+        ],
+        tags=["Trabajadores"],
+    ),
+    retrieve=extend_schema(summary="Detalle de un trabajador", tags=["Trabajadores"]),
+)(TrabajadorViewSet)
+
+
+# ======================================================================
+# Issue #65 · Dispositivos (puntos de marcación)
+# ======================================================================
+@extend_schema_view(
+    list=extend_schema(
+        summary="Listar dispositivos",
+        description=(
+            "Puntos de marcación de la empresa de la sesión. Por defecto solo los activos; "
+            "`?estado=I|todos`, `?tipo_dispositivo=MOV` y `?establecimiento_id=1` filtran. "
+            "Cualquier persona identificada de la empresa puede listarlos (la pantalla Marcar los usa)."
+        ),
+        parameters=[
+            OpenApiParameter("estado", str, OpenApiParameter.QUERY, required=False, enum=["A", "I", "todos"]),
+            OpenApiParameter("tipo_dispositivo", str, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("establecimiento_id", int, OpenApiParameter.QUERY, required=False),
+        ],
+        tags=["Dispositivos"],
+    ),
+    create=extend_schema(
+        summary="Crear un dispositivo",
+        description=(
+            "Solo RR.HH. La empresa sale de la sesión. Código único por empresa (sin distinguir mayúsculas); "
+            "el tipo debe estar activo y la sede existir."
+        ),
+        examples=[
+            OpenApiExample(
+                "Lector QR de la sede Cayma",
+                value={"codigo": "QR-02", "nombre": "Lector QR Cayma", "tipo_dispositivo": "QRC", "establecimiento_id": 2},
+                request_only=True,
+            )
+        ],
+        tags=["Dispositivos"],
+    ),
+    retrieve=extend_schema(summary="Detalle de un dispositivo", tags=["Dispositivos"]),
+    update=extend_schema(summary="Editar dispositivo (completo)", tags=["Dispositivos"]),
+    partial_update=extend_schema(
+        summary="Editar dispositivo (parcial)",
+        description="Con marcaciones registradas, el código y el tipo no cambian. `estado` permite reactivar.",
+        tags=["Dispositivos"],
+    ),
+    destroy=extend_schema(
+        summary="Dar de baja un dispositivo (baja lógica)",
+        description="Cambia `estado` a I; el dispositivo deja de aceptar marcaciones y se conserva su historia. Idempotente.",
+        responses={204: OpenApiResponse(description="Dispositivo dado de baja")},
+        tags=["Dispositivos"],
+    ),
+)
+class DispositivoViewSet(viewsets.ModelViewSet):
+    """Mantenimiento de dispositivos. Endpoint: /api/asistencia/dispositivos/."""
+
+    serializer_class = DispositivoSerializer
+    queryset = Dispositivo.objects.select_related("tipo_dispositivo")
+    pagination_class = None
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        self.perfil = obtener_perfil(request)
+        self.empresa_sesion = servicio_acceso.empresa_de_la_sesion(self.perfil)
+        if request.method not in SAFE_METHODS:
+            servicio_acceso.exigir_rrhh(self.perfil, "crear, editar o dar de baja dispositivos")
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Dispositivo.objects.none()
+        if self.action == "list":
+            return servicio_dispositivos.consultar(self.empresa_sesion, self.request.query_params)
+        return self.queryset.annotate(
+            tiene_marcaciones=Exists(Marcacion.objects.filter(dispositivo=OuterRef("pk")))
+        )
+
+    def get_object(self):
+        dispositivo = super().get_object()
+        servicio_acceso.verificar_misma_empresa(dispositivo.empresa_id, self.empresa_sesion, "dispositivo")
+        return dispositivo
+
+    def get_serializer_context(self):
+        contexto = super().get_serializer_context()
+        contexto["empresa_id"] = getattr(self, "empresa_sesion", None)
+        return contexto
+
+    def perform_create(self, serializer):
+        serializer.save(actor=obtener_actor(self.request))
+
+    def perform_update(self, serializer):
+        serializer.save(actor=obtener_actor(self.request))
+
+    def destroy(self, request, *args, **kwargs):
+        dispositivo = self.get_object()
+        servicio_dispositivos.dar_de_baja(dispositivo, obtener_actor(request))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ======================================================================
+# HU-06 · Bitácora de cambios (solo lectura)
+# ======================================================================
+@extend_schema_view(
+    list=extend_schema(
+        summary="Consultar la bitácora de cambios",
+        description=(
+            "Quién cambió qué y cuándo en turnos y dispositivos de la empresa de la sesión, del más reciente "
+            "al más antiguo. Solo RR.HH. La bitácora solo se inserta y se lee: POST, PUT, PATCH y DELETE "
+            "responden 405, y la base de datos rechaza UPDATE, DELETE y TRUNCATE."
+        ),
+        parameters=[
+            OpenApiParameter("entidad", str, OpenApiParameter.QUERY, required=False, enum=["turno", "dispositivo"]),
+            OpenApiParameter("entidad_id", int, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("accion", str, OpenApiParameter.QUERY, required=False, enum=["C", "M", "B"]),
+        ],
+        tags=["Bitácora"],
+    ),
+    retrieve=extend_schema(summary="Detalle de un cambio", tags=["Bitácora"]),
+)
+class BitacoraCambioViewSet(viewsets.ReadOnlyModelViewSet):
+    """Bitácora de cambios. Endpoint: /api/asistencia/bitacora-cambios/."""
+
+    serializer_class = BitacoraCambioSerializer
+    queryset = BitacoraCambio.objects.all()
+    pagination_class = PaginacionMarcaciones
+    http_method_names = ["get", "head", "options"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        perfil = obtener_perfil(request)
+        self.empresa_sesion = servicio_acceso.empresa_de_la_sesion(perfil)
+        servicio_acceso.exigir_rrhh(perfil, "consultar la bitácora de cambios")
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return BitacoraCambio.objects.none()
+        return servicio_bitacora.listar_cambios(self.empresa_sesion, self.request.query_params)
+
+    def get_object(self):
+        cambio = super().get_object()
+        servicio_acceso.verificar_misma_empresa(cambio.empresa_id, self.empresa_sesion, "registro de bitácora")
+        return cambio
+
+
+# ======================================================================
+# Sedes (datos de Chapter Back, hoy SIMULADOS): las usa el formulario de dispositivos
+# ======================================================================
+@extend_schema_view(
+    list=extend_schema(
+        summary="Listar sedes activas",
+        description="Sedes donde puede haber puntos de marcación. **Datos SIMULADOS** hasta que Chapter Back publique las reales.",
+        tags=["Sedes"],
+    )
+)
+class SedeViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Sedes activas. Endpoint: /api/asistencia/sedes/."""
+
+    serializer_class = SedeSerializer
+    pagination_class = None
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        servicio_acceso.empresa_de_la_sesion(obtener_perfil(request))
+
+    def get_queryset(self):
+        return servicio_personal.listar_sedes()

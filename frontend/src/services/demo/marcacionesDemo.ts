@@ -29,6 +29,24 @@ export const marcacionesDemo: MarcacionesServicio = {
     if (errorObservacion) errores.observacion = [errorObservacion]
     if (Object.keys(errores).length > 0) throw new ErrorApi(400, errores)
 
+    // Dispositivo elegido (móvil o QR) o el portal web por defecto; las reglas son las de la API (HU-02 CA-06 y CA-08).
+    const codigoDispositivo = datos.dispositivo?.trim() || 'WEB-01'
+    const dispositivo = datosDemo().dispositivos.find(
+      (d) => d.codigo.toLowerCase() === codigoDispositivo.toLowerCase(),
+    )
+    if (!dispositivo) {
+      errores.dispositivo = [`No existe un dispositivo con código «${codigoDispositivo}» en la empresa.`]
+    } else if (dispositivo.estado === 'I') {
+      errores.dispositivo = [`El dispositivo «${dispositivo.codigo}» está inactivo y no acepta marcaciones.`]
+    } else if (datos.ubicacion && !dispositivo.requiereUbicacion) {
+      errores.latitud = [`Las coordenadas solo se aceptan en dispositivos móviles (MOV); «${dispositivo.codigo}» es de tipo ${dispositivo.tipo}.`]
+    } else if (datos.ubicacion && (Math.abs(datos.ubicacion.latitud) > 90 || Math.abs(datos.ubicacion.longitud) > 180)) {
+      errores.latitud = ['Las coordenadas están fuera de rango.']
+    } else if (dispositivo.requiereUbicacion && !datos.ubicacion) {
+      errores.latitud = ['El método móvil necesita la ubicación para registrar la marcación.']
+    }
+    if (Object.keys(errores).length > 0) throw new ErrorApi(400, errores)
+
     const ahora = new Date()
     const repetida = datosDemo().marcaciones.some((m) => {
       if (m.trabajadorId !== trabajadorId || m.tipo !== datos.tipo) return false
@@ -51,7 +69,8 @@ export const marcacionesDemo: MarcacionesServicio = {
       fechaHoraUtc: ahora.toISOString(),
       trabajadorId,
       trabajadorNombre: nombreTrabajadorDemo(trabajadorId),
-      dispositivo: 'WEB-01',
+      dispositivo: dispositivo?.codigo ?? 'WEB-01',
+      metodo: dispositivo?.tipo ?? 'WEB',
       esManual: false,
       observacion: observacion || null,
     }

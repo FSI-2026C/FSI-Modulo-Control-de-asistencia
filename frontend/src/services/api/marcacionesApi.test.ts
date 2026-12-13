@@ -73,3 +73,40 @@ describe('marcacionesApi.consultar', () => {
     expect(pagina).toMatchObject({ total: 0, pagina: 2, resultados: [] })
   })
 })
+
+describe('marcacionesApi.registrar · métodos móvil y QR (issue #66)', () => {
+  it('método móvil: envía el dispositivo elegido y la ubicación con 6 decimales, sin fecha ni hora', async () => {
+    const servicio = await cargarServicio('WEB-01')
+    await servicio.registrar(4, {
+      tipo: 'ENT',
+      dispositivo: 'MOV-01',
+      ubicacion: { latitud: -16.409047, longitud: -71.5 },
+    })
+    const cuerpo = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)) as Record<string, unknown>
+    expect(cuerpo).toEqual({
+      trabajador: 4, tipo_marcacion: 'ENT', dispositivo: 'MOV-01', latitud: '-16.409047', longitud: '-71.500000',
+    })
+    expect(Object.keys(cuerpo).some((clave) => /fecha|hora|time/i.test(clave))).toBe(false)
+  })
+
+  it('método QR: usa el dispositivo QR y no envía coordenadas', async () => {
+    const servicio = await cargarServicio('WEB-01')
+    await servicio.registrar(4, { tipo: 'SAL', dispositivo: 'QR-01' })
+    const cuerpo = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)) as Record<string, unknown>
+    expect(cuerpo).toEqual({ trabajador: 4, tipo_marcacion: 'SAL', dispositivo: 'QR-01' })
+  })
+
+  it('con un dispositivo elegido no hace falta el código del dispositivo web', async () => {
+    const servicio = await cargarServicio('')
+    await expect(servicio.registrar(4, { tipo: 'ENT', dispositivo: 'QR-01' })).resolves.toBeDefined()
+  })
+
+  it('devuelve el método con el que se registró la marcación', async () => {
+    const servicio = await cargarServicio('WEB-01')
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 1, trabajador: 4, tipo_marcacion: 'ENT', fecha_hora: '2026-11-20T13:02:11Z', tipo_dispositivo: 'MOV', es_manual: 'N' }), { status: 201 }),
+    )
+    expect((await servicio.registrar(4, { tipo: 'ENT', dispositivo: 'MOV-01' })).metodo).toBe('MOV')
+  })
+})
+

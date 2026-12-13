@@ -59,7 +59,7 @@ La API de Turnos integrada en `main` define el siguiente contrato:
 
 - `tolerancia_min`, `refrigerio_min`, `dia_semana`, `S`/`N` y el máximo de 100 caracteres del nombre coinciden con el serializer integrado.
 - El backend exige `empresa_id` al crear o editar. Hasta que la sesión aporte la empresa, el modo API requiere `VITE_PRUEBA_EMPRESA_ID` para pruebas locales. No se usa un identificador fijo en el código.
-- El backend aún no aplica autorización por empresa a las operaciones de detalle; se requiere protección del lado del servidor antes de un uso real con múltiples empresas.
+- Issue #63: el backend ya limita los turnos a la empresa de la sesión (403 si es de otra empresa). En modo api el cliente envía `X-Empresa`, `X-Trabajador`, `X-Perfil` y `X-Usuario` (ver `encabezadosDeAutenticacion()`). Sigue siendo identidad provisional: no es autenticación real.
 
 **Dónde se corrige:** `src/types/turnos.ts` (interfaces `TurnoDto`, `TurnoEscrituraDto`) y `src/services/api/mapeadores.ts`.
 
@@ -99,6 +99,14 @@ Se asume que `POST /marcaciones/` devuelve `201` con la marcación creada, inclu
 
 **Dónde se corrige:** `src/services/api/marcacionesApi.ts` y `mapeadores.ts`.
 
+### 2.4b Dispositivos y método de marcación (issues #65 y #66)
+- `GET/POST /dispositivos/`, `GET/PUT/PATCH/DELETE /dispositivos/{id}/` y `GET /sedes/`. La empresa sale de la sesión: no se envía en el cuerpo. `DELETE` es baja lógica. Solo RR. HH. escribe (403 en otro caso); listar está abierto a cualquier persona identificada.
+- Campos: `codigo`, `nombre`, `tipo_dispositivo` (`WEB`, `MOV`, `QRC`, `MAN`), `establecimiento_id`, `estado` y, de solo lectura, `tipo_dispositivo_nombre`, `requiere_ubicacion` (`S`/`N`), `establecimiento_nombre`, `tiene_marcaciones`.
+- Pantalla Marcar: Web usa `VITE_CODIGO_DISPOSITIVO_WEB`; Móvil y QR usan el primer dispositivo **activo** de su tipo según `/dispositivos/`. Móvil envía `latitud` y `longitud` como texto con 6 decimales; QR no envía coordenadas. El QR es **simulado**: no usa la cámara.
+- `tipo_dispositivo` en la respuesta de una marcación se muestra como «Método» en el resultado.
+
+**Dónde se corrige:** `types/dispositivos.ts`, `services/api/dispositivosApi.ts`, `services/api/mapeadores.ts`.
+
 ### 2.5 Formato de errores
 El error 400 por nombre de Turno duplicado se comprobó con el formato estándar de DRF y se mostró junto al campo correspondiente. Los demás errores de Turnos y los de APIs todavía pendientes deben verificarse al integrarse:
 
@@ -124,9 +132,9 @@ Los mensajes de 401, 403, 404, 405 y 5xx se muestran con textos propios en espa�
 |---|---|---|---|
 | 1 | **Autenticación y sesión**: cómo se identifica quién usa la pantalla | Marcar necesita el id del trabajador; Consulta necesita saber si es RR. HH. | Variables `VITE_PRUEBA_TRABAJADOR_ID`, `VITE_PRUEBA_TRABAJADOR_NOMBRE`, `VITE_PRUEBA_ES_RRHH` (solo para pruebas locales). Sin ellas, la pantalla muestra «Configuración pendiente». |
 | 1a | **Empresa de la sesión** | Turnos requiere `empresa_id`; no debe elegirse un valor fijo para todos | `VITE_PRUEBA_EMPRESA_ID` solo para pruebas locales. Sin ella, Turnos muestra «Configuración pendiente». |
-| 2 | **Roles**: quién puede ver/usar Turnos | El texto dice que «un responsable administra los turnos», pero no hay regla de acceso | La pantalla Turnos se muestra a todos. No se simuló ninguna restricción. |
+| 2 | **Roles**: quién puede ver/usar Turnos | El texto dice que «un responsable administra los turnos», pero no hay regla de acceso | La pantalla Turnos se muestra a todos los de la empresa (issue #63 solo aísla por empresa, no por rol). Dispositivos sí es solo de RR. HH. |
 | 3 | **Código del dispositivo web** | Es dato obligatorio al marcar | `VITE_CODIGO_DISPOSITIVO_WEB`. Si está vacío, marcar falla con un mensaje claro y **no llama a la red**. |
-| 4 | **Endpoint del catálogo de trabajadores** | El selector de RR. HH. necesita la lista | `VITE_API_RUTA_TRABAJADORES`. Si está vacío, aparece un campo «ID del trabajador (opcional)». Forma asumida: `{ "id": 1, "nombre_completo": "…" }`. |
+| 4 | ~~Endpoint del catálogo de trabajadores~~ **Resuelto (issue #43):** `GET /trabajadores/` con `{ id, nombre_completo, … }`, datos SIMULADOS | El selector de RR. HH. necesita la lista | `VITE_API_RUTA_TRABAJADORES` (por defecto `/trabajadores/`). Si se deja vacía, aparece el campo «ID del trabajador (opcional)». |
 | 5 | **Mecanismo de credenciales** (cookie de sesión, token…) y protección CSRF si aplica | Sin esto las peticiones reales serán rechazadas | Hay un único punto preparado: `encabezadosDeAutenticacion()` en `src/services/http/clienteHttp.ts`. **No se guardó ninguna clave ni token.** |
 | 6 | Valor del **parámetro de ventana anti-duplicado** y texto del mensaje | Solo informativo | En demostración se usa 60 s (`services/demo/datosDemo.ts`). |
 
