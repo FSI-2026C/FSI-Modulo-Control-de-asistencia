@@ -8,7 +8,7 @@ export function BarraInferior() {
       aria-label="Secciones"
       className="fixed inset-x-0 bottom-0 z-30 border-t border-borde bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
     >
-      <ul className="grid grid-cols-4">
+      <ul className="grid grid-cols-5">
         {ENLACES.map(({ ruta, texto, icono: Icono }) => (
           <li key={ruta}>
             <NavLink
